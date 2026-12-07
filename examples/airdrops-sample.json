@@ -1,0 +1,56 @@
+{
+    "airdrops": [
+        {
+            "category": "testnet",
+            "chain": "ExampleChain",
+            "created": "2026-12-06",
+            "deadline": "2026-12-31",
+            "log": [
+                {
+                    "date": "2026-12-06",
+                    "text": "Joined the testnet; faucet worked on the second try."
+                }
+            ],
+            "name": "Example Testnet Alpha (fictional)",
+            "notes": "Fictional example entry \u2014 replace with a real program you verified yourself. Never trust a reward claim without reading the project's own docs.",
+            "reward": "points (not guaranteed)",
+            "status": "active",
+            "tasks": [
+                {
+                    "done": true,
+                    "title": "Claim test tokens from the faucet"
+                },
+                {
+                    "done": false,
+                    "due": "2026-12-10",
+                    "title": "Do one test swap"
+                },
+                {
+                    "done": false,
+                    "optional": true,
+                    "title": "Optional: leave feedback in the forum"
+                }
+            ],
+            "updated": "2026-12-07",
+            "url": "https://example.org/alpha"
+        },
+        {
+            "category": "points",
+            "chain": "ExampleChain",
+            "created": "2026-12-07",
+            "log": [],
+            "name": "Example Points Quest (fictional)",
+            "notes": "Fictional example entry. Points are not a token and not a promise of payment.",
+            "reward": "points only \u2014 no token confirmed",
+            "status": "tracking",
+            "tasks": [
+                {
+                    "done": false,
+                    "title": "Connect wallet (read-only, no signing of unknown messages)"
+                }
+            ],
+            "updated": "2026-12-07",
+            "url": "https://example.org/quest"
+        }
+    ]
+}

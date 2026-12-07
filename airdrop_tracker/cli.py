@@ -1,0 +1,313 @@
+"""CLI for web3-airdrop-tracker.
+
+Commands (all offline, state in one local JSON file):
+
+    add      --name NAME [--chain X] [--category C] [--url URL]
+             [--deadline YYYY-MM-DD] [--reward TEXT] [--notes TEXT]
+             [--task "title"]... [--task-due YYYY-MM-DD]...
+    list     [--status S] [--chain X] [--category C]
+    due      [--days N]            (default 7; overdue included)
+    check    --name NAME --task "exact title" | --task-index N [--undo]
+    log      --name NAME --text "..."     (append a dated checkpoint entry)
+    report   [--out DIR] [--days N]
+    validate [--gate]              (schema validation; --gate also runs the
+                                    secrets rule pack)
+
+Exit codes: 0 ok, 1 usage/validation error, 2 gate failure (secrets found).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import date
+from pathlib import Path
+
+from . import __version__
+from .gate import scan_store
+from .model import (
+    Airdrop,
+    LogEntry,
+    Store,
+    Task,
+    ValidationError,
+    load_store,
+    parse_date,
+    save_store,
+)
+from .report import render_markdown, write_reports
+
+DEFAULT_DATA = "airdrops.json"
+
+
+def _today() -> date:
+    return date.today()
+
+
+def _load(path: Path) -> Store:
+    try:
+        return load_store(path)
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def _save(path: Path, store: Store) -> None:
+    save_store(path, store)
+
+
+def _get(store: Store, name: str) -> Airdrop:
+    item = store.find(name)
+    if item is None:
+        print(f"error: no airdrop named {name!r}", file=sys.stderr)
+        raise SystemExit(1)
+    return item
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    path = Path(args.data)
+    store = _load(path)
+    today = _today().isoformat()
+    tasks = []
+    try:
+        for i, title in enumerate(args.task or []):
+            due = None
+            if args.task_due and i < len(args.task_due):
+                due = args.task_due[i]
+                parse_date(due, "task-due")
+            tasks.append(Task(title=title, due=due))
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.task_due and len(args.task_due) > len(args.task or []):
+        print("error: more --task-due values than --task values", file=sys.stderr)
+        return 1
+    item = Airdrop(
+        name=args.name,
+        chain=args.chain or "",
+        category=args.category,
+        status="tracking",
+        url=args.url or "",
+        deadline=args.deadline,
+        reward=args.reward or "",
+        notes=args.notes or "",
+        tasks=tasks,
+        created=today,
+        updated=today,
+    )
+    try:
+        # Full validation (URL, deadline, category) before anything is saved.
+        Airdrop.from_dict(item.to_dict())
+        store.add(item)
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    _save(path, store)
+    print(f"added {item.name!r} ({item.category}, {len(tasks)} tasks)")
+    return 0
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    items = store.airdrops
+    if args.status:
+        items = [a for a in items if a.status == args.status]
+    if args.chain:
+        items = [a for a in items if a.chain.lower() == args.chain.lower()]
+    if args.category:
+        items = [a for a in items if a.category == args.category]
+    if not items:
+        print("no airdrops match")
+        return 0
+    for a in sorted(items, key=lambda x: x.name.lower()):
+        done, total = a.progress()
+        print(
+            f"{a.name} [{a.status}] {a.category}"
+            + (f" ({a.chain})" if a.chain else "")
+            + f" — {done}/{total} tasks"
+            + (f" — deadline {a.deadline}" if a.deadline else "")
+        )
+    return 0
+
+
+def cmd_due(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    today = _today()
+    found = False
+    for a in sorted(store.airdrops, key=lambda x: x.name.lower()):
+        if a.status not in ("tracking", "active"):
+            continue
+        if a.is_overdue(today):
+            print(f"OVERDUE: {a.name} — deadline {a.deadline}")
+            found = True
+        for task in a.due_tasks(today, args.days):
+            due = date.fromisoformat(task.due)
+            days = (due - today).days
+            when = f"overdue by {-days}d" if days < 0 else f"due in {days}d"
+            print(f"{a.name} — {task.title} ({when})")
+            found = True
+    if not found:
+        print(f"nothing due within {args.days} days")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    path = Path(args.data)
+    store = _load(path)
+    item = _get(store, args.name)
+    task = None
+    if args.task_index is not None:
+        if not 0 <= args.task_index < len(item.tasks):
+            print(
+                f"error: task index {args.task_index} out of range "
+                f"(0..{len(item.tasks) - 1})",
+                file=sys.stderr,
+            )
+            return 1
+        task = item.tasks[args.task_index]
+    else:
+        for candidate in item.tasks:
+            if candidate.title == args.task:
+                task = candidate
+                break
+        if task is None:
+            print(f"error: no task titled {args.task!r} in {item.name!r}", file=sys.stderr)
+            return 1
+    task.done = not args.undo
+    item.updated = _today().isoformat()
+    _save(path, store)
+    verb = "reopened" if args.undo else "done"
+    print(f"{item.name}: task {task.title!r} marked {verb}")
+    return 0
+
+
+def cmd_log(args: argparse.Namespace) -> int:
+    path = Path(args.data)
+    store = _load(path)
+    item = _get(store, args.name)
+    entry = LogEntry(date=_today().isoformat(), text=args.text)
+    item.log.append(entry)
+    item.updated = _today().isoformat()
+    _save(path, store)
+    print(f"{item.name}: logged checkpoint for {entry.date}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    today = _today()
+    if args.out:
+        paths = write_reports(store, today, Path(args.out), args.days)
+        print(f"wrote {paths['markdown']}")
+        print(f"wrote {paths['json']}")
+    else:
+        print(render_markdown(store, today, args.days))
+    return 0
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    try:
+        store = load_store(Path(args.data))
+    except ValidationError as exc:
+        print(f"invalid: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"valid: {len(store.airdrops)} airdrops, "
+        f"{sum(len(a.tasks) for a in store.airdrops)} tasks"
+    )
+    if args.gate:
+        findings = scan_store(store)
+        if findings:
+            print(f"gate FAILED: {len(findings)} secret-like finding(s):", file=sys.stderr)
+            for f in findings:
+                print(
+                    f"  {f['airdrop']} / {f['field']}: {f['rule']} — {f['detail']}",
+                    file=sys.stderr,
+                )
+            return 2
+        print("gate passed: no secret-like values found")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="airdrop-tracker",
+        description="Track Web3 airdrop / testnet opportunities locally (offline).",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--data",
+        default=DEFAULT_DATA,
+        help="state file (default: %(default)s)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_add = sub.add_parser("add", help="add a new airdrop to track")
+    p_add.add_argument("--name", required=True)
+    p_add.add_argument("--chain")
+    p_add.add_argument("--category", default="testnet",
+                       choices=["testnet", "mainnet", "points", "quest", "other"])
+    p_add.add_argument("--url")
+    p_add.add_argument("--deadline", help="YYYY-MM-DD")
+    p_add.add_argument("--reward", help="e.g. 'points', 'token TBC', 'none stated'")
+    p_add.add_argument("--notes")
+    p_add.add_argument("--task", action="append", help="task title (repeatable)")
+    p_add.add_argument("--task-due", action="append",
+                       help="YYYY-MM-DD, aligned with --task order")
+    p_add.set_defaults(func=cmd_add)
+
+    p_list = sub.add_parser("list", help="list tracked airdrops")
+    p_list.add_argument("--status",
+                        choices=["tracking", "active", "paused", "ended", "claimed", "dead"])
+    p_list.add_argument("--chain")
+    p_list.add_argument("--category",
+                        choices=["testnet", "mainnet", "points", "quest", "other"])
+    p_list.set_defaults(func=cmd_list)
+
+    p_due = sub.add_parser("due", help="show overdue and soon-due tasks")
+    p_due.add_argument("--days", type=int, default=7)
+    p_due.set_defaults(func=cmd_due)
+
+    p_check = sub.add_parser("check", help="mark a task done (or reopen it)")
+    p_check.add_argument("--name", required=True)
+    p_check.add_argument("--task", help="exact task title")
+    p_check.add_argument("--task-index", type=int, help="task index (0-based)")
+    p_check.add_argument("--undo", action="store_true", help="reopen the task")
+    p_check.set_defaults(func=cmd_check)
+
+    p_log = sub.add_parser("log", help="append a dated checkpoint entry")
+    p_log.add_argument("--name", required=True)
+    p_log.add_argument("--text", required=True)
+    p_log.set_defaults(func=cmd_log)
+
+    p_report = sub.add_parser("report", help="render Markdown + JSON report")
+    p_report.add_argument("--out", help="output directory (default: print to stdout)")
+    p_report.add_argument("--days", type=int, default=7)
+    p_report.set_defaults(func=cmd_report)
+
+    p_validate = sub.add_parser("validate", help="validate the state file")
+    p_validate.add_argument("--gate", action="store_true",
+                            help="also run the secrets rule pack")
+    p_validate.set_defaults(func=cmd_validate)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # `check` needs exactly one of --task / --task-index.
+    if args.command == "check":
+        if (args.task is None) == (args.task_index is None):
+            parser.error("check needs exactly one of --task or --task-index")
+    if args.command == "add" and args.deadline:
+        try:
+            parse_date(args.deadline, "deadline")
+        except ValidationError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

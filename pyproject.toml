@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "web3-airdrop-tracker"
+version = "0.1.0"
+description = "Track Web3 airdrop / testnet opportunities locally (offline, stdlib-only)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [{name = "myfufufafa"}]
+
+[project.scripts]
+airdrop-tracker = "airdrop_tracker.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["airdrop_tracker*"]

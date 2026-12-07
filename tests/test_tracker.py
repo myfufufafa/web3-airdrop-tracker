@@ -1,0 +1,335 @@
+"""Tests for web3-airdrop-tracker (offline, stdlib unittest)."""
+
+import json
+import sys
+import unittest
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from airdrop_tracker import cli as cli_mod  # noqa: E402
+from airdrop_tracker.gate import scan_store, scan_text  # noqa: E402
+from airdrop_tracker.model import (  # noqa: E402
+    Airdrop,
+    LogEntry,
+    Store,
+    Task,
+    ValidationError,
+    load_store,
+    parse_date,
+    save_store,
+    validate_url,
+)
+from airdrop_tracker.report import build_summary, render_markdown  # noqa: E402
+
+TODAY = date(2026, 12, 7)
+
+
+def make_airdrop(**overrides):
+    data = {
+        "name": "Example Airdrop",
+        "chain": "ExampleChain",
+        "category": "testnet",
+        "status": "active",
+        "url": "https://example.org/airdrop",
+        "deadline": "2026-12-20",
+        "reward": "points",
+        "notes": "Fictional example.",
+        "tasks": [
+            {"title": "Join waitlist", "done": True},
+            {"title": "Do daily task", "done": False, "due": "2026-12-09"},
+            {"title": "Optional survey", "done": False, "optional": True},
+        ],
+        "log": [{"date": "2026-12-06", "text": "Signed up."}],
+        "created": "2026-12-06",
+        "updated": "2026-12-06",
+    }
+    data.update(overrides)
+    return Airdrop.from_dict(data)
+
+
+class TestDatesAndUrls(unittest.TestCase):
+    def test_parse_date_ok(self):
+        self.assertEqual(parse_date("2026-12-07", "d"), date(2026, 12, 7))
+
+    def test_parse_date_bad_format(self):
+        for bad in ("07/12/2026", "2026-13-01", "2026-02-30", "tomorrow", 20261207):
+            with self.assertRaises(ValidationError, msg=repr(bad)):
+                parse_date(bad, "d")
+
+    def test_validate_url_ok(self):
+        self.assertEqual(
+            validate_url("https://example.org/path?q=1"),
+            "https://example.org/path?q=1",
+        )
+
+    def test_validate_url_rejects(self):
+        for bad in (
+            "http://example.org",
+            "https://user:pass@example.org",
+            "https://",
+            "ftp://example.org",
+            "",
+            "example.org",
+        ):
+            with self.assertRaises(ValidationError, msg=repr(bad)):
+                validate_url(bad)
+
+
+class TestModelValidation(unittest.TestCase):
+    def test_valid_round_trip(self):
+        item = make_airdrop()
+        again = Airdrop.from_dict(item.to_dict())
+        self.assertEqual(again, item)
+
+    def test_unknown_keys_rejected(self):
+        with self.assertRaises(ValidationError):
+            make_airdrop(surprise="x")
+        with self.assertRaises(ValidationError):
+            Airdrop.from_dict({"name": "X", "tasks": [{"title": "t", "zzz": 1}]})
+
+    def test_bad_category_status_rejected(self):
+        with self.assertRaises(ValidationError):
+            make_airdrop(category="free-money")
+        with self.assertRaises(ValidationError):
+            make_airdrop(status="moon")
+
+    def test_empty_name_rejected(self):
+        with self.assertRaises(ValidationError):
+            make_airdrop(name="   ")
+        with self.assertRaises(ValidationError):
+            make_airdrop(name=42)
+
+    def test_task_done_must_be_bool(self):
+        with self.assertRaises(ValidationError):
+            Airdrop.from_dict({"name": "X", "tasks": [{"title": "t", "done": "yes"}]})
+
+    def test_task_due_must_parse(self):
+        with self.assertRaises(ValidationError):
+            Airdrop.from_dict({"name": "X", "tasks": [{"title": "t", "due": "soon"}]})
+
+    def test_log_entry_validated(self):
+        with self.assertRaises(ValidationError):
+            Airdrop.from_dict({"name": "X", "log": [{"date": "yesterday", "text": "t"}]})
+        with self.assertRaises(ValidationError):
+            Airdrop.from_dict({"name": "X", "log": [{"date": "2026-12-06", "text": ""}]})
+
+    def test_store_rejects_duplicate_names(self):
+        with self.assertRaises(ValidationError):
+            Store.from_dict({"airdrops": [make_airdrop().to_dict(),
+                                          make_airdrop().to_dict()]})
+        with self.assertRaises(ValidationError):
+            Store.from_dict({"airdrops": [make_airdrop().to_dict()],
+                             "extra": 1})
+
+    def test_store_add_rejects_duplicate(self):
+        store = Store()
+        store.add(make_airdrop())
+        with self.assertRaises(ValidationError):
+            store.add(make_airdrop(name="example airdrop"))  # case-insensitive
+
+    def test_find_case_insensitive(self):
+        store = Store([make_airdrop()])
+        self.assertIsNotNone(store.find("EXAMPLE AIRDROP"))
+        self.assertIsNone(store.find("Nope"))
+
+
+class TestDerivedState(unittest.TestCase):
+    def test_progress(self):
+        item = make_airdrop()
+        self.assertEqual(item.progress(), (1, 3))
+        self.assertEqual(item.progress_pct(), 33)
+        self.assertEqual(Airdrop(name="Empty").progress_pct(), 100)
+
+    def test_overdue(self):
+        self.assertTrue(make_airdrop(deadline="2026-12-06").is_overdue(TODAY))
+        self.assertFalse(make_airdrop(deadline="2026-12-07").is_overdue(TODAY))
+        self.assertFalse(make_airdrop(deadline="2026-12-06", status="ended").is_overdue(TODAY))
+        self.assertFalse(make_airdrop(deadline=None).is_overdue(TODAY))
+
+    def test_due_tasks_window(self):
+        item = make_airdrop()
+        due = item.due_tasks(TODAY, 7)
+        self.assertEqual([t.title for t in due], ["Do daily task"])
+        self.assertEqual(item.due_tasks(TODAY, 1), [])
+        # Overdue task is included (negative delta <= window).
+        item.tasks.append(Task(title="Late", due="2026-12-01"))
+        self.assertEqual(len(item.due_tasks(TODAY, 7)), 2)
+
+
+class TestStoreIO(unittest.TestCase):
+    def test_missing_file_is_empty_store(self):
+        with TemporaryDirectory() as tmp:
+            self.assertEqual(load_store(Path(tmp) / "nope.json").airdrops, [])
+
+    def test_save_load_round_trip(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "airdrops.json"
+            store = Store([make_airdrop()])
+            save_store(path, store)
+            loaded = load_store(path)
+            self.assertEqual(loaded, store)
+            # Atomic write leaves no temp file behind.
+            self.assertFalse(list(Path(tmp).glob("*.tmp")))
+
+    def test_invalid_json_fails_closed(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(ValidationError):
+                load_store(path)
+
+
+class TestGate(unittest.TestCase):
+    def test_clean_text_passes(self):
+        self.assertEqual(scan_text("Do the daily quest and claim points."), [])
+
+    def test_mnemonic_12_detected(self):
+        words = "abandon ability able about above absent absorb abstract absurd abuse access accident"
+        self.assertIn("mnemonic-12", scan_text(f"my words are {words} keep safe"))
+
+    def test_mnemonic_24_detected(self):
+        words = " ".join(["abandon"] * 24)
+        self.assertIn("mnemonic-24", scan_text(words))
+
+    def test_hex_key_detected(self):
+        key = "0x" + "ab" * 32
+        self.assertIn("hex-private-key", scan_text(f"key {key}"))
+        self.assertIn("hex-private-key", scan_text("ab" * 32))
+
+    def test_token_detected(self):
+        self.assertIn("api-token", scan_text("token sk-abcdefgh12345678 here"))
+        self.assertIn("api-token", scan_text("ghp_" + "A" * 30))
+
+    def test_marker_detected(self):
+        self.assertIn("secret-marker", scan_text("my seed phrase is written down"))
+        self.assertIn("secret-marker", scan_text("api_key: abc"))
+
+    def test_scan_store_finds_field(self):
+        store = Store([make_airdrop(notes="seed phrase: abandon ability able")])
+        findings = scan_store(store)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["field"], "notes")
+        self.assertEqual(findings[0]["airdrop"], "Example Airdrop")
+
+    def test_scan_store_clean(self):
+        self.assertEqual(scan_store(Store([make_airdrop()])), [])
+
+
+class TestReport(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(
+            [
+                make_airdrop(),
+                make_airdrop(
+                    name="Old One",
+                    status="ended",
+                    deadline="2026-11-01",
+                    tasks=[{"title": "Done thing", "done": True}],
+                ),
+            ]
+        )
+
+    def test_summary_counts(self):
+        summary = build_summary(self.store, TODAY)
+        self.assertEqual(summary["total_airdrops"], 2)
+        self.assertEqual(summary["by_status"], {"active": 1, "ended": 1})
+        self.assertEqual(summary["total_tasks"], 4)
+        self.assertEqual(summary["done_tasks"], 2)
+        self.assertEqual(summary["overdue"], [])
+        self.assertTrue(any(e["name"] == "Example Airdrop" for e in summary["due_soon"]))
+
+    def test_summary_overdue_listed(self):
+        store = Store([make_airdrop(deadline="2026-12-01")])
+        summary = build_summary(store, TODAY)
+        self.assertEqual(summary["overdue"], ["Example Airdrop"])
+
+    def test_markdown_sections(self):
+        text = render_markdown(self.store, TODAY)
+        self.assertIn("# Airdrop tracker — 2026-12-07", text)
+        self.assertIn("## Due within 7 days", text)
+        self.assertIn("## Active (1)", text)
+        self.assertIn("## Ended (1)", text)
+        self.assertIn("[x] Join waitlist", text)
+        self.assertIn("[ ] Do daily task (due 2026-12-09)", text)
+        self.assertIn("link: https://example.org/airdrop", text)
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.data = str(Path(self.tmp.name) / "airdrops.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        return cli_mod.main(["--data", self.data, *argv])
+
+    def test_add_list_check_log_flow(self):
+        self.assertEqual(
+            self.run_cli(
+                "add", "--name", "Flow Test", "--chain", "Testnet",
+                "--category", "testnet", "--deadline", "2026-12-31",
+                "--task", "First task", "--task", "Second task",
+                "--task-due", "2026-12-10",
+            ),
+            0,
+        )
+        self.assertEqual(self.run_cli("list"), 0)
+        self.assertEqual(self.run_cli("check", "--name", "Flow Test", "--task-index", "0"), 0)
+        store = load_store(Path(self.data))
+        self.assertTrue(store.find("Flow Test").tasks[0].done)
+        self.assertEqual(self.run_cli("log", "--name", "Flow Test", "--text", "Started."), 0)
+        self.assertEqual(len(store.find("Flow Test").log), 0)  # stale object
+        self.assertEqual(len(load_store(Path(self.data)).find("Flow Test").log), 1)
+        self.assertEqual(self.run_cli("validate", "--gate"), 0)
+
+    def test_add_rejects_bad_url_and_duplicate(self):
+        self.assertEqual(self.run_cli("add", "--name", "Bad", "--url", "http://x.org"), 1)
+        self.assertEqual(self.run_cli("add", "--name", "Dup"), 0)
+        self.assertEqual(self.run_cli("add", "--name", "dup"), 1)
+
+    def test_add_rejects_bad_deadline(self):
+        self.assertEqual(
+            self.run_cli("add", "--name", "BadDate", "--deadline", "31-12-2026"), 1
+        )
+
+    def test_check_unknown_task_fails(self):
+        self.run_cli("add", "--name", "Only", "--task", "Real task")
+        self.assertEqual(
+            self.run_cli("check", "--name", "Only", "--task", "Nope"), 1
+        )
+        self.assertEqual(
+            self.run_cli("check", "--name", "Only", "--task-index", "5"), 1
+        )
+
+    def test_due_lists_overdue(self):
+        self.run_cli("add", "--name", "Late One", "--deadline", "2026-12-01",
+                     "--task", "T1", "--task-due", "2026-12-02")
+        self.assertEqual(self.run_cli("due", "--days", "7"), 0)
+
+    def test_report_writes_files(self):
+        self.run_cli("add", "--name", "Rep", "--task", "T1")
+        out = Path(self.tmp.name) / "out"
+        self.assertEqual(self.run_cli("report", "--out", str(out)), 0)
+        files = sorted(p.name for p in out.iterdir())
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].endswith(".json"))
+        self.assertTrue(files[1].endswith(".md"))
+        data = json.loads((out / files[0]).read_text(encoding="utf-8"))
+        self.assertEqual(data["total_airdrops"], 1)
+
+    def test_validate_gate_fails_on_secret(self):
+        self.run_cli("add", "--name", "Leaky",
+                     "--notes", "my seed phrase is abandon ability able")
+        # add succeeded (gate is a pre-commit check, not an add blocker)...
+        self.assertEqual(self.run_cli("validate"), 0)
+        # ...but validate --gate must fail.
+        self.assertEqual(self.run_cli("validate", "--gate"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
