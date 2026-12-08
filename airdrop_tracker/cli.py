@@ -9,7 +9,11 @@ Commands (all offline, state in one local JSON file):
     due      [--days N]            (default 7; overdue included)
     check    --name NAME --task "exact title" | --task-index N [--undo]
     log      --name NAME --text "..."     (append a dated checkpoint entry)
-    report   [--out DIR] [--days N]
+    status   --name NAME --to STATUS      (validated status transition;
+                                    illegal moves are rejected, legal ones
+                                    are logged as a checkpoint entry)
+    report   [--name NAME] [--format markdown|json] [--out DIR] [--days N]
+                                    (whole store, or one record with --name)
     validate [--gate]              (schema validation; --gate also runs the
                                     secrets rule pack)
 
@@ -26,6 +30,7 @@ from pathlib import Path
 from . import __version__
 from .gate import scan_store
 from .model import (
+    STATUSES,
     Airdrop,
     LogEntry,
     Store,
@@ -35,7 +40,14 @@ from .model import (
     parse_date,
     save_store,
 )
-from .report import render_markdown, write_reports
+from .report import (
+    build_record,
+    build_summary,
+    render_markdown,
+    render_record_markdown,
+    write_record_reports,
+    write_reports,
+)
 
 DEFAULT_DATA = "airdrops.json"
 
@@ -193,13 +205,48 @@ def cmd_log(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_status(args: argparse.Namespace) -> int:
+    path = Path(args.data)
+    store = _load(path)
+    item = _get(store, args.name)
+    old = item.status
+    try:
+        changed = item.set_status(args.to, _today())
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not changed:
+        print(f"{item.name}: already {old}")
+        return 0
+    _save(path, store)
+    print(f"{item.name}: status {old} -> {args.to}")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     store = _load(Path(args.data))
     today = _today()
+    if args.name:
+        item = _get(store, args.name)
+        if args.out:
+            paths = write_record_reports(item, today, Path(args.out), args.days)
+            print(f"wrote {paths['markdown']}")
+            print(f"wrote {paths['json']}")
+        elif args.format == "json":
+            import json
+
+            print(json.dumps(build_record(item, today, args.days), indent=2))
+        else:
+            print(render_record_markdown(item, today, args.days))
+        return 0
     if args.out:
         paths = write_reports(store, today, Path(args.out), args.days)
         print(f"wrote {paths['markdown']}")
         print(f"wrote {paths['json']}")
+    elif args.format == "json":
+        import json
+
+        print(json.dumps(build_summary(store, today, args.days), indent=2))
     else:
         print(render_markdown(store, today, args.days))
     return 0
@@ -280,7 +327,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("--text", required=True)
     p_log.set_defaults(func=cmd_log)
 
+    p_status = sub.add_parser(
+        "status", help="move an airdrop to a new status (validated transition)"
+    )
+    p_status.add_argument("--name", required=True)
+    p_status.add_argument("--to", required=True, choices=list(STATUSES))
+    p_status.set_defaults(func=cmd_status)
+
     p_report = sub.add_parser("report", help="render Markdown + JSON report")
+    p_report.add_argument("--name", help="single airdrop (default: whole store)")
+    p_report.add_argument(
+        "--format", default="markdown", choices=["markdown", "json"],
+        help="output format when printing to stdout (default: %(default)s)",
+    )
     p_report.add_argument("--out", help="output directory (default: print to stdout)")
     p_report.add_argument("--days", type=int, default=7)
     p_report.set_defaults(func=cmd_report)

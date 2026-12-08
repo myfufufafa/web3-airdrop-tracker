@@ -1,0 +1,51 @@
+{
+  "name": "Example Testnet Alpha (fictional)",
+  "chain": "ExampleChain",
+  "category": "testnet",
+  "status": "active",
+  "allowed_next_statuses": [
+    "paused",
+    "ended",
+    "claimed",
+    "dead"
+  ],
+  "url": "https://example.org/alpha",
+  "deadline": "2026-12-31",
+  "reward": "points (not guaranteed)",
+  "notes": "Fictional example entry \u2014 replace with a real program you verified yourself. Never trust a reward claim without reading the project's own docs.",
+  "created": "2026-12-06",
+  "updated": "2026-12-07",
+  "progress_pct": 33,
+  "tasks_done": 1,
+  "tasks_total": 3,
+  "overdue": false,
+  "tasks": [
+    {
+      "title": "Claim test tokens from the faucet",
+      "done": true,
+      "optional": false,
+      "due": null
+    },
+    {
+      "title": "Do one test swap",
+      "done": false,
+      "optional": false,
+      "due": "2026-12-10"
+    },
+    {
+      "title": "Optional: leave feedback in the forum",
+      "done": false,
+      "optional": true,
+      "due": null
+    }
+  ],
+  "due_tasks": [
+    "Do one test swap"
+  ],
+  "log": [
+    {
+      "date": "2026-12-06",
+      "text": "Joined the testnet; faucet worked on the second try."
+    }
+  ]
+}

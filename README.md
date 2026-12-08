@@ -45,7 +45,9 @@ python -m airdrop_tracker due --days 7              # overdue + due within 7 day
 python -m airdrop_tracker check --name "Example Testnet" --task "Do one test swap"
 python -m airdrop_tracker check --name "Example Testnet" --task-index 0 --undo
 python -m airdrop_tracker log --name "Example Testnet" --text "Faucet worked."
+python -m airdrop_tracker status --name "Example Testnet" --to active   # validated transition (see below)
 python -m airdrop_tracker report --out output       # report-YYYY-MM-DD.md + .json
+python -m airdrop_tracker report --name "Example Testnet" --format json
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
 ```
 
@@ -57,6 +59,25 @@ directory). Writes are atomic (temp file + rename).
 Categories: `testnet`, `mainnet`, `points`, `quest`, `other`.
 Statuses: `tracking`, `active`, `paused`, `ended`, `claimed`, `dead`.
 
+### Validated status workflow
+
+Status changes go through the `status` command and are only legal along
+these edges — anything else is rejected before the record is touched,
+and every legal move is appended to the record's checkpoint log:
+
+| From | Can move to |
+| --- | --- |
+| `tracking` | `active`, `paused`, `dead` |
+| `active` | `paused`, `ended`, `claimed`, `dead` |
+| `paused` | `active`, `ended`, `dead` |
+| `ended` | `claimed`, `dead` |
+| `claimed`, `dead` | — (terminal, no outgoing moves) |
+
+Setting the status you already have is a no-op success. `ended` and
+`claimed` are outcomes of a program you were actively tracking — you
+cannot claim or close something you only discovered, and a finished
+record cannot be silently reopened.
+
 Suggested workflow — discover → verify → track → claim:
 
 1. **Discover** — add with status `tracking`, category as found.
@@ -67,6 +88,13 @@ Suggested workflow — discover → verify → track → claim:
    checkpoints as you go.
 4. **Claim / end** — set `claimed` when done, `ended` when the program
    closes, `dead` when it turns out to be a scam or is abandoned.
+
+### Per-record report
+
+`report --name NAME` renders one airdrop in full — status, tasks, due
+tasks, checkpoint log (including status moves), and which statuses it
+can move to next. `--format json` prints the same record as JSON;
+`--out DIR` writes `record-<slug>-YYYY-MM-DD.md` + `.json`.
 
 ## Design notes
 
@@ -84,6 +112,13 @@ Suggested workflow — discover → verify → track → claim:
   promise of payment. This tool stores your notes — it does not verify the
   programs you track. Verification is your job, per program, from primary
   sources.
+- **One canonical interface, validated before use.** The status workflow
+  borrows the shape of a unified adapter (`ccxt/ccxt`, MIT): one small
+  canonical set of states, one entry point that validates the move
+  before mutating anything, and typed errors that tell you *which* rule
+  failed instead of a generic failure. The tracker never fetches from
+  the network, so there is no exchange to adapt — the same discipline
+  is applied to the state machine instead.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -101,6 +136,8 @@ Suggested workflow — discover → verify → track → claim:
 - `examples/airdrops-sample.json` — two fictional entries (clearly labelled)
   showing the full schema.
 - `examples/report-sample.md` — the report generated from that sample file.
+- `examples/record-sample.md` / `examples/record-sample.json` — the
+  per-record report for one sample entry (`report --name ...`).
 
 ## License
 

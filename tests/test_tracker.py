@@ -17,12 +17,19 @@ from airdrop_tracker.model import (  # noqa: E402
     Store,
     Task,
     ValidationError,
+    allowed_transitions,
     load_store,
     parse_date,
     save_store,
     validate_url,
 )
-from airdrop_tracker.report import build_summary, render_markdown  # noqa: E402
+from airdrop_tracker.report import (  # noqa: E402
+    build_record,
+    build_summary,
+    render_markdown,
+    render_record_markdown,
+    write_record_reports,
+)
 
 TODAY = date(2026, 12, 7)
 
@@ -329,6 +336,150 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(self.run_cli("validate"), 0)
         # ...but validate --gate must fail.
         self.assertEqual(self.run_cli("validate", "--gate"), 2)
+
+
+class TestStatusWorkflow(unittest.TestCase):
+    def test_legal_transitions(self):
+        legal = [
+            ("tracking", "active"), ("tracking", "paused"), ("tracking", "dead"),
+            ("active", "paused"), ("active", "ended"), ("active", "claimed"),
+            ("active", "dead"),
+            ("paused", "active"), ("paused", "ended"), ("paused", "dead"),
+            ("ended", "claimed"), ("ended", "dead"),
+        ]
+        for start, target in legal:
+            item = make_airdrop(status=start)
+            self.assertTrue(item.set_status(target, TODAY), msg=f"{start}->{target}")
+            self.assertEqual(item.status, target)
+
+    def test_illegal_transitions_rejected(self):
+        illegal = [
+            ("tracking", "claimed"), ("tracking", "ended"),
+            ("active", "tracking"),
+            ("paused", "claimed"), ("paused", "tracking"),
+            ("ended", "active"), ("ended", "tracking"), ("ended", "paused"),
+            ("claimed", "active"), ("claimed", "dead"), ("claimed", "tracking"),
+            ("dead", "active"), ("dead", "claimed"), ("dead", "tracking"),
+        ]
+        for start, target in illegal:
+            item = make_airdrop(status=start)
+            with self.assertRaises(ValidationError, msg=f"{start}->{target}"):
+                item.set_status(target, TODAY)
+
+    def test_terminal_states_have_no_next(self):
+        self.assertEqual(allowed_transitions("claimed"), ())
+        self.assertEqual(allowed_transitions("dead"), ())
+        self.assertEqual(
+            allowed_transitions("tracking"), ("active", "paused", "dead")
+        )
+
+    def test_unknown_status_rejected(self):
+        with self.assertRaises(ValidationError):
+            make_airdrop(status="tracking").set_status("moon", TODAY)
+
+    def test_same_status_is_noop(self):
+        item = make_airdrop(status="tracking")
+        log_before = len(item.log)
+        self.assertFalse(item.set_status("tracking", TODAY))
+        self.assertEqual(item.status, "tracking")
+        self.assertEqual(len(item.log), log_before)
+        self.assertEqual(item.updated, "2026-12-06")
+
+    def test_change_logs_checkpoint(self):
+        item = make_airdrop(status="tracking")
+        self.assertTrue(item.set_status("active", TODAY))
+        self.assertEqual(item.updated, "2026-12-07")
+        self.assertEqual(item.log[-1].date, "2026-12-07")
+        self.assertEqual(item.log[-1].text, "status: tracking -> active")
+
+    def test_illegal_move_does_not_mutate(self):
+        item = make_airdrop(status="tracking")
+        log_before = list(item.log)
+        with self.assertRaises(ValidationError):
+            item.set_status("claimed", TODAY)
+        self.assertEqual(item.status, "tracking")
+        self.assertEqual(item.updated, "2026-12-06")
+        self.assertEqual(item.log, log_before)
+
+
+class TestRecordReport(unittest.TestCase):
+    def test_build_record_fields(self):
+        item = make_airdrop(status="active")
+        record = build_record(item, TODAY)
+        self.assertEqual(record["name"], "Example Airdrop")
+        self.assertEqual(record["status"], "active")
+        self.assertEqual(
+            record["allowed_next_statuses"],
+            ["paused", "ended", "claimed", "dead"],
+        )
+        self.assertEqual(record["tasks_done"], 1)
+        self.assertEqual(record["tasks_total"], 3)
+        self.assertEqual(record["progress_pct"], 33)
+        self.assertEqual(record["due_tasks"], ["Do daily task"])
+        self.assertEqual(len(record["log"]), 1)
+        self.assertFalse(record["overdue"])
+
+    def test_render_record_markdown(self):
+        item = make_airdrop(status="active")
+        text = render_record_markdown(item, TODAY)
+        self.assertIn("# Example Airdrop", text)
+        self.assertIn("Status: **active**", text)
+        self.assertIn("[x] Join waitlist", text)
+        self.assertIn("[ ] Do daily task (due 2026-12-09)", text)
+        self.assertIn("2026-12-06: Signed up.", text)
+        self.assertIn("Next statuses: paused, ended, claimed, dead", text)
+
+    def test_write_record_reports(self):
+        with TemporaryDirectory() as tmp:
+            item = make_airdrop(status="active")
+            paths = write_record_reports(item, TODAY, Path(tmp))
+            self.assertEqual(paths["markdown"].name, "record-example-airdrop-2026-12-07.md")
+            self.assertEqual(paths["json"].name, "record-example-airdrop-2026-12-07.json")
+            data = json.loads(paths["json"].read_text(encoding="utf-8"))
+            self.assertEqual(data["name"], "Example Airdrop")
+            self.assertEqual(data["status"], "active")
+
+
+class TestStatusCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.data = str(Path(self.tmp.name) / "airdrops.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        return cli_mod.main(["--data", self.data, *argv])
+
+    def test_status_command_flow(self):
+        self.assertEqual(self.run_cli("add", "--name", "Flow2"), 0)
+        self.assertEqual(self.run_cli("status", "--name", "Flow2", "--to", "active"), 0)
+        item = load_store(Path(self.data)).find("Flow2")
+        self.assertEqual(item.status, "active")
+        self.assertEqual(item.log[-1].text, "status: tracking -> active")
+        # Terminal move, then an illegal move back must fail and not mutate.
+        self.assertEqual(self.run_cli("status", "--name", "Flow2", "--to", "claimed"), 0)
+        self.assertEqual(self.run_cli("status", "--name", "Flow2", "--to", "active"), 1)
+        self.assertEqual(load_store(Path(self.data)).find("Flow2").status, "claimed")
+        # Same status is a no-op success.
+        self.assertEqual(self.run_cli("status", "--name", "Flow2", "--to", "claimed"), 0)
+
+    def test_status_unknown_name_fails(self):
+        # _get raises SystemExit(1) for an unknown name — same as check/log.
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cli("status", "--name", "Nope", "--to", "active")
+        self.assertEqual(ctx.exception.code, 1)
+
+    def test_report_name_and_format(self):
+        self.run_cli("add", "--name", "Solo", "--task", "T1")
+        out = Path(self.tmp.name) / "out"
+        self.assertEqual(self.run_cli("report", "--name", "Solo", "--out", str(out)), 0)
+        files = sorted(p.name for p in out.iterdir())
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].startswith("record-solo-"))
+        data = json.loads((out / files[0]).read_text(encoding="utf-8"))
+        self.assertEqual(data["name"], "Solo")
+        self.assertEqual(data["status"], "tracking")
 
 
 if __name__ == "__main__":

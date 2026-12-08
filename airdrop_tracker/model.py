@@ -20,6 +20,28 @@ from urllib.parse import urlparse
 CATEGORIES = ("testnet", "mainnet", "points", "quest", "other")
 STATUSES = ("tracking", "active", "paused", "ended", "claimed", "dead")
 
+# Validated status workflow (discover -> verify -> track -> claim/end).
+# A status change is only legal along these edges; anything else is
+# rejected BEFORE the record is mutated (fail-closed, like a validated
+# transition in a state machine). Terminal states have no outgoing edge.
+# Rationale: "ended"/"claimed" are outcomes of a program you were
+# actively tracking — you cannot claim or close something you only
+# discovered, and a finished record cannot be silently reopened.
+TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "tracking": ("active", "paused", "dead"),
+    "active": ("paused", "ended", "claimed", "dead"),
+    "paused": ("active", "ended", "dead"),
+    "ended": ("claimed", "dead"),
+    "claimed": (),
+    "dead": (),
+}
+
+
+def allowed_transitions(status: str) -> tuple[str, ...]:
+    """Legal next statuses from ``status`` (empty tuple = terminal)."""
+    return TRANSITIONS.get(status, ())
+
+
 AIRDROP_KEYS = frozenset(
     {
         "name",
@@ -238,6 +260,35 @@ class Airdrop:
 
     def open_tasks(self) -> list[Task]:
         return [t for t in self.tasks if not t.done]
+
+    def set_status(self, new_status: str, today: date) -> bool:
+        """Move to ``new_status`` along a legal transition.
+
+        Returns True when the status changed (record updated + a
+        checkpoint log entry appended), False when already there.
+        Raises ValidationError for an unknown status or an illegal
+        transition — the record is never mutated in those cases.
+        """
+        if new_status not in STATUSES:
+            raise ValidationError(
+                f"status: must be one of {STATUSES}, got {new_status!r}"
+            )
+        if new_status == self.status:
+            return False
+        allowed = allowed_transitions(self.status)
+        if new_status not in allowed:
+            raise ValidationError(
+                f"status: cannot move {self.status!r} -> {new_status!r}; "
+                f"allowed from {self.status!r}: "
+                f"{list(allowed) if allowed else 'none (terminal state)'}"
+            )
+        old = self.status
+        self.status = new_status
+        self.updated = today.isoformat()
+        self.log.append(
+            LogEntry(date=today.isoformat(), text=f"status: {old} -> {new_status}")
+        )
+        return True
 
     def is_overdue(self, today: date) -> bool:
         return (
