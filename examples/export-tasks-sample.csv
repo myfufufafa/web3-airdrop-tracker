@@ -1,0 +1,5 @@
+airdrop,task,done,optional,due,overdue
+Example Points Quest (fictional),"Connect wallet (read-only, no signing of unknown messages)",no,no,,no
+Example Testnet Alpha (fictional),Claim test tokens from the faucet,yes,no,,no
+Example Testnet Alpha (fictional),Do one test swap,no,no,2026-12-10,no
+Example Testnet Alpha (fictional),Optional: leave feedback in the forum,no,yes,,no

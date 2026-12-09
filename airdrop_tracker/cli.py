@@ -5,7 +5,7 @@ Commands (all offline, state in one local JSON file):
     add      --name NAME [--chain X] [--category C] [--url URL]
              [--deadline YYYY-MM-DD] [--reward TEXT] [--notes TEXT]
              [--task "title"]... [--task-due YYYY-MM-DD]...
-    list     [--status S] [--chain X] [--category C]
+    list     [--status S] [--chain X] [--category C] [--overdue]
     due      [--days N]            (default 7; overdue included)
     check    --name NAME --task "exact title" | --task-index N [--undo]
     log      --name NAME --text "..."     (append a dated checkpoint entry)
@@ -14,6 +14,8 @@ Commands (all offline, state in one local JSON file):
                                     are logged as a checkpoint entry)
     report   [--name NAME] [--format markdown|json] [--out DIR] [--days N]
                                     (whole store, or one record with --name)
+    export   [--tasks] [--out FILE]      (CSV: one row per airdrop, or
+                                    one row per task with --tasks)
     validate [--gate]              (schema validation; --gate also runs the
                                     secrets rule pack)
 
@@ -28,6 +30,14 @@ from datetime import date
 from pathlib import Path
 
 from . import __version__
+from .export import (
+    AIRDROP_COLUMNS,
+    TASK_COLUMNS,
+    build_airdrop_rows,
+    build_task_rows,
+    render_csv,
+    write_csv,
+)
 from .gate import scan_store
 from .model import (
     STATUSES,
@@ -121,6 +131,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 def cmd_list(args: argparse.Namespace) -> int:
     store = _load(Path(args.data))
+    today = _today()
     items = store.airdrops
     if args.status:
         items = [a for a in items if a.status == args.status]
@@ -128,6 +139,36 @@ def cmd_list(args: argparse.Namespace) -> int:
         items = [a for a in items if a.chain.lower() == args.chain.lower()]
     if args.category:
         items = [a for a in items if a.category == args.category]
+    if args.overdue:
+        # Compact overdue view: deadline passed, or open tasks past due.
+        # Most overdue first (by worst overdue age), then by name.
+        def _worst_overdue_days(a: Airdrop) -> int:
+            days = 0
+            if a.is_overdue(today):
+                days = max(days, (today - date.fromisoformat(a.deadline)).days)
+            for task in a.overdue_tasks(today):
+                days = max(days, (today - date.fromisoformat(task.due)).days)
+            return days
+
+        items = [
+            a
+            for a in items
+            if a.is_overdue(today) or a.overdue_tasks(today)
+        ]
+        items = sorted(items, key=lambda a: (-_worst_overdue_days(a), a.name.lower()))
+        if not items:
+            print("nothing overdue")
+            return 0
+        for a in items:
+            reasons = []
+            if a.is_overdue(today):
+                days = (today - date.fromisoformat(a.deadline)).days
+                reasons.append(f"deadline overdue by {days}d")
+            late = a.overdue_tasks(today)
+            if late:
+                reasons.append(f"{len(late)} overdue task(s)")
+            print(f"{a.name} [{a.status}] — " + "; ".join(reasons))
+        return 0
     if not items:
         print("no airdrops match")
         return 0
@@ -252,6 +293,27 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    today = _today()
+    if args.tasks:
+        rows = build_task_rows(store, today)
+        columns = TASK_COLUMNS
+    else:
+        rows = build_airdrop_rows(store, today)
+        columns = AIRDROP_COLUMNS
+    if args.out:
+        try:
+            path = write_csv(rows, columns, Path(args.out))
+        except OSError as exc:
+            print(f"error: cannot write {args.out}: {exc}", file=sys.stderr)
+            return 1
+        print(f"wrote {path} ({len(rows)} rows)")
+        return 0
+    sys.stdout.write(render_csv(rows, columns))
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     try:
         store = load_store(Path(args.data))
@@ -309,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--chain")
     p_list.add_argument("--category",
                         choices=["testnet", "mainnet", "points", "quest", "other"])
+    p_list.add_argument("--overdue", action="store_true",
+                        help="only airdrops with a passed deadline or overdue tasks, most overdue first")
     p_list.set_defaults(func=cmd_list)
 
     p_due = sub.add_parser("due", help="show overdue and soon-due tasks")
@@ -348,6 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--gate", action="store_true",
                             help="also run the secrets rule pack")
     p_validate.set_defaults(func=cmd_validate)
+
+    p_export = sub.add_parser("export", help="export the store as CSV")
+    p_export.add_argument("--tasks", action="store_true",
+                          help="one row per task instead of one row per airdrop")
+    p_export.add_argument("--out", help="output file (default: print to stdout)")
+    p_export.set_defaults(func=cmd_export)
 
     return parser
 

@@ -23,6 +23,15 @@ from airdrop_tracker.model import (  # noqa: E402
     save_store,
     validate_url,
 )
+from airdrop_tracker.export import (  # noqa: E402
+    AIRDROP_COLUMNS,
+    TASK_COLUMNS,
+    build_airdrop_rows,
+    build_task_rows,
+    render_csv,
+    sanitize_csv_cell,
+    write_csv,
+)
 from airdrop_tracker.report import (  # noqa: E402
     build_record,
     build_summary,
@@ -480,6 +489,202 @@ class TestStatusCLI(unittest.TestCase):
         data = json.loads((out / files[0]).read_text(encoding="utf-8"))
         self.assertEqual(data["name"], "Solo")
         self.assertEqual(data["status"], "tracking")
+
+
+class TestOverdueTasks(unittest.TestCase):
+    def test_overdue_tasks_only_open_and_past(self):
+        item = make_airdrop()
+        # "Do daily task" due 2026-12-09 (future), "Join waitlist" done.
+        self.assertEqual(item.overdue_tasks(TODAY), [])
+        item.tasks.append(Task(title="Late one", due="2026-12-01"))
+        item.tasks.append(Task(title="Done late", done=True, due="2026-12-01"))
+        self.assertEqual(
+            [t.title for t in item.overdue_tasks(TODAY)], ["Late one"]
+        )
+
+    def test_overdue_tasks_due_today_not_overdue(self):
+        item = make_airdrop()
+        item.tasks.append(Task(title="Today", due="2026-12-07"))
+        self.assertEqual(item.overdue_tasks(TODAY), [])
+
+
+class TestExport(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(
+            [
+                make_airdrop(),
+                make_airdrop(
+                    name="Old One",
+                    status="ended",
+                    deadline="2026-11-01",
+                    tasks=[{"title": "Done thing", "done": True}],
+                ),
+            ]
+        )
+
+    def test_sanitize_formula_leaders(self):
+        for dangerous in ("=2+2", "+cmd", "-2+3", "@SUM(A1:A2)", "|cmd", "%cmd"):
+            self.assertTrue(
+                sanitize_csv_cell(dangerous).startswith("'"),
+                msg=repr(dangerous),
+            )
+        # Leading whitespace does not hide a formula.
+        self.assertTrue(sanitize_csv_cell("  =2+2").startswith("'"))
+        # Ordinary text and non-strings pass through unchanged.
+        self.assertEqual(sanitize_csv_cell("points (not guaranteed)"), "points (not guaranteed)")
+        self.assertEqual(sanitize_csv_cell("plain"), "plain")
+        self.assertEqual(sanitize_csv_cell(""), "")
+        self.assertEqual(sanitize_csv_cell(42), 42)
+        self.assertEqual(sanitize_csv_cell(None), None)
+
+    def test_airdrop_rows(self):
+        rows = build_airdrop_rows(self.store, TODAY)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(list(rows[0].keys()), list(AIRDROP_COLUMNS))
+        example = rows[0]  # sorted by name: "Example Airdrop" first
+        self.assertEqual(example["name"], "Example Airdrop")
+        self.assertEqual(example["tasks_done"], 1)
+        self.assertEqual(example["tasks_total"], 3)
+        self.assertEqual(example["progress_pct"], 33)
+        self.assertEqual(example["overdue"], "no")
+        old = rows[1]
+        self.assertEqual(old["status"], "ended")
+        self.assertEqual(old["progress_pct"], 100)
+        self.assertEqual(old["overdue"], "no")  # ended: deadline passed, not overdue
+
+    def test_airdrop_rows_overdue_flag(self):
+        store = Store([make_airdrop(deadline="2026-12-01")])
+        self.assertEqual(build_airdrop_rows(store, TODAY)[0]["overdue"], "yes")
+
+    def test_task_rows(self):
+        rows = build_task_rows(self.store, TODAY)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(list(rows[0].keys()), list(TASK_COLUMNS))
+        self.assertEqual(rows[0]["airdrop"], "Example Airdrop")
+        self.assertEqual(rows[0]["task"], "Join waitlist")
+        self.assertEqual(rows[0]["done"], "yes")
+        self.assertEqual(rows[1]["done"], "no")
+        self.assertEqual(rows[1]["due"], "2026-12-09")
+        self.assertEqual(rows[1]["overdue"], "no")
+        self.assertEqual(rows[3]["airdrop"], "Old One")
+
+    def test_task_rows_overdue_flag(self):
+        store = Store([make_airdrop()])
+        store.airdrops[0].tasks.append(Task(title="Late", due="2026-12-01"))
+        rows = build_task_rows(store, TODAY)
+        late = [r for r in rows if r["task"] == "Late"][0]
+        self.assertEqual(late["overdue"], "yes")
+        self.assertEqual(late["done"], "no")
+
+    def test_render_csv_round_trip(self):
+        import csv as csv_mod
+
+        text = render_csv(build_airdrop_rows(self.store, TODAY), AIRDROP_COLUMNS)
+        parsed = list(csv_mod.DictReader(text.splitlines()))
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["name"], "Example Airdrop")
+        self.assertEqual(parsed[0]["tasks_done"], "1")
+        self.assertEqual(parsed[0]["progress_pct"], "33")
+
+    def test_render_csv_escapes_formula(self):
+        store = Store([make_airdrop(reward="=2+2")])
+        text = render_csv(build_airdrop_rows(store, TODAY), AIRDROP_COLUMNS)
+        self.assertIn("'=2+2", text)
+        self.assertNotIn("\n=2+2", text)
+
+    def test_write_csv_file(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "export.csv"
+            out = write_csv(build_task_rows(self.store, TODAY), TASK_COLUMNS, path)
+            self.assertEqual(out, path)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith("airdrop,task,done"))
+
+
+class TestOverdueListCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.data = str(Path(self.tmp.name) / "airdrops.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        return cli_mod.main(["--data", self.data, *argv])
+
+    def _capture(self, *argv):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = self.run_cli(*argv)
+        return code, buf.getvalue()
+
+    def test_list_overdue_only_overdue(self):
+        self.run_cli("add", "--name", "Late One", "--deadline", "2026-12-01",
+                     "--task", "T1", "--task-due", "2026-12-02")
+        self.run_cli("add", "--name", "Fine One", "--deadline", "2026-12-31")
+        self.run_cli("add", "--name", "Task Late", "--task", "T2",
+                     "--task-due", "2026-12-03")
+        code, out = self._capture("list", "--overdue")
+        self.assertEqual(code, 0)
+        self.assertIn("Late One", out)
+        self.assertIn("deadline overdue by", out)
+        self.assertIn("Task Late", out)
+        self.assertIn("1 overdue task(s)", out)
+        self.assertNotIn("Fine One", out)
+        # Most overdue first: Late One (deadline 2026-12-01) before Task Late.
+        self.assertLess(out.index("Late One"), out.index("Task Late"))
+
+    def test_list_overdue_empty(self):
+        self.run_cli("add", "--name", "Fine", "--deadline", "2026-12-31")
+        code, out = self._capture("list", "--overdue")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing overdue", out)
+
+
+class TestExportCLI(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.data = str(Path(self.tmp.name) / "airdrops.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        return cli_mod.main(["--data", self.data, *argv])
+
+    def _capture(self, *argv):
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = self.run_cli(*argv)
+        return code, buf.getvalue()
+
+    def test_export_stdout_airdrops(self):
+        self.run_cli("add", "--name", "Exp", "--task", "T1")
+        code, out = self._capture("export")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("name,chain,category,status,url,deadline"))
+        self.assertIn("Exp", out)
+
+    def test_export_tasks_and_out_file(self):
+        self.run_cli("add", "--name", "Exp2", "--task", "T1", "--task", "T2")
+        out_path = Path(self.tmp.name) / "tasks.csv"
+        code, out = self._capture("export", "--tasks", "--out", str(out_path))
+        self.assertEqual(code, 0)
+        self.assertIn("wrote", out)
+        self.assertIn("(2 rows)", out)
+        text = out_path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("airdrop,task,done,optional,due,overdue"))
+        self.assertIn("Exp2,T1,no,no,,no", text)
+
+    def test_export_empty_store(self):
+        code, out = self._capture("export")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), ",".join(AIRDROP_COLUMNS))
 
 
 if __name__ == "__main__":

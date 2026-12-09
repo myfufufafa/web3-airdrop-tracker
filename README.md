@@ -41,6 +41,7 @@ python -m airdrop_tracker add --name "Example Testnet" --chain ExampleChain \
   --task "Claim faucet tokens" --task "Do one test swap" --task-due 2026-12-10
 
 python -m airdrop_tracker list                      # all, or --status/--chain/--category
+python -m airdrop_tracker list --overdue            # only overdue, most overdue first
 python -m airdrop_tracker due --days 7              # overdue + due within 7 days
 python -m airdrop_tracker check --name "Example Testnet" --task "Do one test swap"
 python -m airdrop_tracker check --name "Example Testnet" --task-index 0 --undo
@@ -48,6 +49,8 @@ python -m airdrop_tracker log --name "Example Testnet" --text "Faucet worked."
 python -m airdrop_tracker status --name "Example Testnet" --to active   # validated transition (see below)
 python -m airdrop_tracker report --out output       # report-YYYY-MM-DD.md + .json
 python -m airdrop_tracker report --name "Example Testnet" --format json
+python -m airdrop_tracker export --out airdrops.csv # one CSV row per airdrop
+python -m airdrop_tracker export --tasks            # one CSV row per task (stdout)
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
 ```
 
@@ -89,6 +92,21 @@ Suggested workflow — discover → verify → track → claim:
 4. **Claim / end** — set `claimed` when done, `ended` when the program
    closes, `dead` when it turns out to be a scam or is abandoned.
 
+### CSV export
+
+`export` writes the store as CSV — one row per airdrop, or one row per
+task with `--tasks`. Columns are fixed and canonical (the same shape
+every time, like a unified adapter's canonical record — `ccxt/ccxt`,
+MIT): airdrop rows carry `name, chain, category, status, url, deadline,
+reward, tasks_done, tasks_total, progress_pct, overdue, created, updated`;
+task rows carry `airdrop, task, done, optional, due, overdue`.
+
+Cells that start with `=`, `+`, `-`, `@`, `|`, or `%` (even after
+leading whitespace) are prefixed with a single quote, so a free-text
+field can never execute as a spreadsheet formula when the CSV is
+opened. That is CSV formula-injection defence, applied at the export
+boundary — the stored values themselves are never changed.
+
 ### Per-record report
 
 `report --name NAME` renders one airdrop in full — status, tasks, due
@@ -118,7 +136,13 @@ can move to next. `--format json` prints the same record as JSON;
   before mutating anything, and typed errors that tell you *which* rule
   failed instead of a generic failure. The tracker never fetches from
   the network, so there is no exchange to adapt — the same discipline
-  is applied to the state machine instead.
+  is applied to the state machine instead. The CSV export follows the
+  same idea in the other direction: one fixed canonical row schema per
+  mode, so every consumer sees the same columns in the same order.
+  Deeper `ccxt` lessons kept for later work: load the catalogue once
+  and validate input against it before any request, typed errors with
+  retry only for transient failures, and one contract test suite run
+  against every adapter.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -138,6 +162,9 @@ can move to next. `--format json` prints the same record as JSON;
 - `examples/report-sample.md` — the report generated from that sample file.
 - `examples/record-sample.md` / `examples/record-sample.json` — the
   per-record report for one sample entry (`report --name ...`).
+- `examples/export-sample.csv` / `examples/export-tasks-sample.csv` —
+  the CSV export of the sample file, one row per airdrop / per task
+  (`export` / `export --tasks`).
 
 ## License
 

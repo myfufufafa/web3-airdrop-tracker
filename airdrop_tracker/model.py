@@ -261,6 +261,14 @@ class Airdrop:
     def open_tasks(self) -> list[Task]:
         return [t for t in self.tasks if not t.done]
 
+    def overdue_tasks(self, today: date) -> list[Task]:
+        """Open tasks whose due date already passed."""
+        return [
+            t
+            for t in self.open_tasks()
+            if t.due is not None and parse_date(t.due, "task.due") < today
+        ]
+
     def set_status(self, new_status: str, today: date) -> bool:
         """Move to ``new_status`` along a legal transition.
 

@@ -1,0 +1,3 @@
+name,chain,category,status,url,deadline,reward,tasks_done,tasks_total,progress_pct,overdue,created,updated
+Example Points Quest (fictional),ExampleChain,points,tracking,https://example.org/quest,,points only — no token confirmed,0,1,0,no,2026-12-07,2026-12-07
+Example Testnet Alpha (fictional),ExampleChain,testnet,active,https://example.org/alpha,2026-12-31,points (not guaranteed),1,3,33,no,2026-12-06,2026-12-07

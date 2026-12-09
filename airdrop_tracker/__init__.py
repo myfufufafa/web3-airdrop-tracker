@@ -5,4 +5,4 @@ State lives in one local JSON file (default ``airdrops.json``); reports are
 derived Markdown + JSON. Nothing in this tool ever sends data anywhere.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
