@@ -14,8 +14,12 @@ a private key, or an API key. Your list lives in one local JSON file.
   with overdue called out first.
 - **Checkpoint log** — append a dated note per airdrop (`log` command), so
   progress is visible from the record itself, not from memory.
-- **Derived reports** — Markdown + JSON regenerated from the state file;
-  never edited by hand.
+- **Snapshots & run-to-run diff** — `snapshot` freezes the whole store
+  as a dated JSON file (`snapshots/snapshot-YYYY-MM-DD[-label].json`);
+  `compare` diffs two snapshots (default: the two most recent) and
+  reports added/removed airdrops, status and deadline changes, and
+  tasks completed, reopened, added, or removed. History is append-only:
+  a snapshot never overwrites an existing file.
 - **Secrets gate** — `validate --gate` scans free-text fields for
   seed-phrase / private-key / API-token shapes before you commit. A finding
   is a hard failure: fix the record, do not commit it.
@@ -51,6 +55,10 @@ python -m airdrop_tracker report --out output       # report-YYYY-MM-DD.md + .js
 python -m airdrop_tracker report --name "Example Testnet" --format json
 python -m airdrop_tracker export --out airdrops.csv # one CSV row per airdrop
 python -m airdrop_tracker export --tasks            # one CSV row per task (stdout)
+python -m airdrop_tracker snapshot --label weekly   # freeze today's store
+python -m airdrop_tracker snapshots                # list saved snapshots
+python -m airdrop_tracker compare                  # diff the two most recent
+python -m airdrop_tracker compare --from snapshot-2026-12-09.json --to snapshot-2026-12-11-weekly.json --format json
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
 ```
 
@@ -107,6 +115,24 @@ field can never execute as a spreadsheet formula when the CSV is
 opened. That is CSV formula-injection defence, applied at the export
 boundary — the stored values themselves are never changed.
 
+### Snapshots & comparison
+
+`snapshot` writes a dated copy of the whole store to `snapshots/`
+(`--dir` to change it, `--label` for a slug in the file name). The file
+is written atomically and never overwrites an existing snapshot — the
+same date + label twice is an error, so history can only grow. Loading
+a snapshot validates it the same way a state file is validated, so a
+corrupt snapshot fails loudly instead of being silently skipped.
+
+`compare` diffs two snapshots — by default the two most recent in the
+directory (chronological order: snapshot date, then file creation time
+within the same date). `--from` / `--to` take a file name in `--dir` or
+a path. The diff matches airdrops by name (case-insensitive) and tasks
+by exact title, and reports, in stable order: added/removed airdrops,
+status changes, deadline changes, tasks completed, tasks reopened,
+tasks added, tasks removed. `--format json` prints the same diff as a
+machine-readable object (fixed key order, sorted lists).
+
 ### Per-record report
 
 `report --name NAME` renders one airdrop in full — status, tasks, due
@@ -143,6 +169,13 @@ can move to next. `--format json` prints the same record as JSON;
   and validate input against it before any request, typed errors with
   retry only for transient failures, and one contract test suite run
   against every adapter.
+- **Memory that learns, at tracker scale.** Snapshots are retained
+  observations and `compare` is the reflection over two of them — the
+  retain/recall/reflect shape of `hindsightai/hindsight` (MIT), rewritten
+  from scratch for this tool: no server, no embeddings, no LLM — just a
+  dated JSON file per observation and a deterministic diff. The tracker
+  remembers what it looked like yesterday, so "what changed since last
+  week" is a command, not a memory exercise.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -165,6 +198,10 @@ can move to next. `--format json` prints the same record as JSON;
 - `examples/export-sample.csv` / `examples/export-tasks-sample.csv` —
   the CSV export of the sample file, one row per airdrop / per task
   (`export` / `export --tasks`).
+- `examples/snapshot-sample.json` — a snapshot of the sample file
+  (`snapshot --label after`), showing the snapshot schema.
+- `examples/diff-sample.md` — the diff between two snapshots of the
+  sample file (`compare`), showing every change class in action.
 
 ## License
 

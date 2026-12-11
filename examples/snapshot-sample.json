@@ -1,0 +1,66 @@
+{
+  "date": "2026-12-11",
+  "airdrops": [
+    {
+      "name": "Example Testnet Alpha (fictional)",
+      "chain": "ExampleChain",
+      "category": "testnet",
+      "status": "active",
+      "url": "https://example.org/alpha",
+      "reward": "points (not guaranteed)",
+      "notes": "Fictional example entry — replace with a real program you verified yourself. Never trust a reward claim without reading the project's own docs.",
+      "tasks": [
+        {
+          "title": "Claim test tokens from the faucet",
+          "done": true,
+          "optional": false
+        },
+        {
+          "title": "Do one test swap",
+          "done": true,
+          "optional": false,
+          "due": "2026-12-10"
+        },
+        {
+          "title": "Optional: leave feedback in the forum",
+          "done": false,
+          "optional": true
+        }
+      ],
+      "log": [
+        {
+          "date": "2026-12-06",
+          "text": "Joined the testnet; faucet worked on the second try."
+        }
+      ],
+      "created": "2026-12-06",
+      "updated": "2026-12-11",
+      "deadline": "2026-12-31"
+    },
+    {
+      "name": "Example Points Quest (fictional)",
+      "chain": "ExampleChain",
+      "category": "points",
+      "status": "active",
+      "url": "https://example.org/quest",
+      "reward": "points only — no token confirmed",
+      "notes": "Fictional example entry. Points are not a token and not a promise of payment.",
+      "tasks": [
+        {
+          "title": "Connect wallet (read-only, no signing of unknown messages)",
+          "done": false,
+          "optional": false
+        }
+      ],
+      "log": [
+        {
+          "date": "2026-12-11",
+          "text": "status: tracking -> active"
+        }
+      ],
+      "created": "2026-12-07",
+      "updated": "2026-12-11"
+    }
+  ],
+  "label": "after"
+}

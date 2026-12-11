@@ -16,6 +16,12 @@ Commands (all offline, state in one local JSON file):
                                     (whole store, or one record with --name)
     export   [--tasks] [--out FILE]      (CSV: one row per airdrop, or
                                     one row per task with --tasks)
+    snapshot [--label TEXT] [--dir DIR]  (freeze today's store as a dated
+                                    snapshot; history is append-only)
+    snapshots [--dir DIR]         (list saved snapshots, oldest first)
+    compare  [--dir DIR] [--from FILE] [--to FILE] [--format markdown|json]
+                                    (diff two snapshots; default: the two
+                                    most recent in --dir)
     validate [--gate]              (schema validation; --gate also runs the
                                     secrets rule pack)
 
@@ -58,8 +64,17 @@ from .report import (
     write_record_reports,
     write_reports,
 )
+from .snapshot import (
+    diff_snapshots,
+    list_snapshots,
+    load_snapshot,
+    render_diff_markdown,
+    save_snapshot,
+    take_snapshot,
+)
 
 DEFAULT_DATA = "airdrops.json"
+DEFAULT_SNAPSHOTS = "snapshots"
 
 
 def _today() -> date:
@@ -314,6 +329,91 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    today = _today()
+    snapshot = take_snapshot(store, today, args.label or "")
+    try:
+        path = save_snapshot(Path(args.dir), snapshot)
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    label = f" ({snapshot.label})" if snapshot.label else ""
+    print(
+        f"snapshot saved: {path}{label} — "
+        f"{len(store.airdrops)} airdrops, "
+        f"{sum(len(a.tasks) for a in store.airdrops)} tasks"
+    )
+    return 0
+
+
+def cmd_snapshots(args: argparse.Namespace) -> int:
+    try:
+        found = list_snapshots(Path(args.dir))
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if not found:
+        print("no snapshots yet")
+        return 0
+    for path, snap in found:
+        label = f" ({snap.label})" if snap.label else ""
+        print(
+            f"{snap.when.isoformat()}{label} — {path.name}: "
+            f"{len(snap.store.airdrops)} airdrops, "
+            f"{sum(len(a.tasks) for a in snap.store.airdrops)} tasks"
+        )
+    return 0
+
+
+def _resolve_snapshot_file(directory: Path, value: str) -> Path:
+    """A snapshot reference: an existing path, or a file name inside --dir."""
+    candidate = Path(value)
+    if candidate.exists():
+        return candidate
+    in_dir = directory / candidate.name
+    if in_dir.exists():
+        return in_dir
+    raise ValidationError(f"no snapshot {value!r} (looked in {directory})")
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    directory = Path(args.dir)
+    if args.from_file and args.to_file:
+        try:
+            old_path = _resolve_snapshot_file(directory, args.from_file)
+            new_path = _resolve_snapshot_file(directory, args.to_file)
+            old = load_snapshot(old_path)
+            new = load_snapshot(new_path)
+        except ValidationError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        old_ref, new_ref = old_path.name, new_path.name
+    else:
+        try:
+            found = list_snapshots(directory)
+        except ValidationError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if len(found) < 2:
+            print(
+                f"error: need at least 2 snapshots in {directory} "
+                f"(found {len(found)})",
+                file=sys.stderr,
+            )
+            return 1
+        (old_path, old), (new_path, new) = found[-2], found[-1]
+        old_ref, new_ref = old_path.name, new_path.name
+    diff = diff_snapshots(old, new)
+    if args.format == "json":
+        import json
+
+        print(json.dumps(diff, indent=2))
+    else:
+        print(render_diff_markdown(diff, old_ref, new_ref), end="")
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     try:
         store = load_store(Path(args.data))
@@ -418,6 +518,34 @@ def build_parser() -> argparse.ArgumentParser:
                           help="one row per task instead of one row per airdrop")
     p_export.add_argument("--out", help="output file (default: print to stdout)")
     p_export.set_defaults(func=cmd_export)
+
+    p_snapshot = sub.add_parser(
+        "snapshot", help="freeze today's store as a dated snapshot"
+    )
+    p_snapshot.add_argument("--label", help="optional label (becomes part of the file name)")
+    p_snapshot.add_argument("--dir", default=DEFAULT_SNAPSHOTS,
+                            help="snapshot directory (default: %(default)s)")
+    p_snapshot.set_defaults(func=cmd_snapshot)
+
+    p_snapshots = sub.add_parser("snapshots", help="list saved snapshots")
+    p_snapshots.add_argument("--dir", default=DEFAULT_SNAPSHOTS,
+                             help="snapshot directory (default: %(default)s)")
+    p_snapshots.set_defaults(func=cmd_snapshots)
+
+    p_compare = sub.add_parser(
+        "compare", help="diff two snapshots (default: the two most recent)"
+    )
+    p_compare.add_argument("--dir", default=DEFAULT_SNAPSHOTS,
+                           help="snapshot directory (default: %(default)s)")
+    p_compare.add_argument("--from", dest="from_file",
+                           help="older snapshot: file name in --dir, or a path")
+    p_compare.add_argument("--to", dest="to_file",
+                           help="newer snapshot: file name in --dir, or a path")
+    p_compare.add_argument(
+        "--format", default="markdown", choices=["markdown", "json"],
+        help="output format (default: %(default)s)",
+    )
+    p_compare.set_defaults(func=cmd_compare)
 
     return parser
 
