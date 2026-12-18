@@ -22,6 +22,10 @@ Commands (all offline, state in one local JSON file):
     compare  [--dir DIR] [--from FILE] [--to FILE] [--format markdown|json]
                                     (diff two snapshots; default: the two
                                     most recent in --dir)
+    calendar [--out FILE] [--remind-days N] [--include-done]
+             [--include-closed] [--include-notes] [--stamp YYYY-MM-DD]
+                                    (iCalendar export of deadlines + due
+                                    tasks; deterministic for a fixed stamp)
     validate [--gate]              (schema validation; --gate also runs the
                                     secrets rule pack)
 
@@ -45,6 +49,7 @@ from .export import (
     write_csv,
 )
 from .gate import scan_store
+from .ical import build_events, render_ical, write_ical
 from .model import (
     STATUSES,
     Airdrop,
@@ -414,6 +419,36 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_calendar(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    try:
+        stamp = parse_date(args.stamp, "stamp") if args.stamp else _today()
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.remind_days is not None and args.remind_days < 0:
+        print("error: --remind-days must be >= 0", file=sys.stderr)
+        return 1
+    events = build_events(
+        store,
+        include_done=args.include_done,
+        include_closed=args.include_closed,
+        include_notes=args.include_notes,
+    )
+    text = render_ical(events, stamp, remind_days=args.remind_days)
+    if args.out:
+        try:
+            path = write_ical(text, Path(args.out))
+        except OSError as exc:
+            print(f"error: cannot write {args.out}: {exc}", file=sys.stderr)
+            return 1
+        print(f"wrote {path} ({len(events)} events)")
+        return 0
+    # Bytes, not print: the .ics CRLF endings must survive stdout.
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     try:
         store = load_store(Path(args.data))
@@ -507,6 +542,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--out", help="output directory (default: print to stdout)")
     p_report.add_argument("--days", type=int, default=7)
     p_report.set_defaults(func=cmd_report)
+
+    p_calendar = sub.add_parser(
+        "calendar", help="export deadlines + due tasks as iCalendar (.ics)"
+    )
+    p_calendar.add_argument("--out", help="output file (default: print to stdout)")
+    p_calendar.add_argument("--remind-days", type=int,
+                            help="add a display reminder this many days before each event")
+    p_calendar.add_argument("--include-done", action="store_true",
+                            help="include tasks already marked done")
+    p_calendar.add_argument("--include-closed", action="store_true",
+                            help="include ended/claimed/dead records")
+    p_calendar.add_argument("--include-notes", action="store_true",
+                            help="include free-text notes in event descriptions "
+                                 "(off by default: .ics files usually leave this machine)")
+    p_calendar.add_argument("--stamp", help="YYYY-MM-DD used as DTSTAMP "
+                            "(default: today; fix it for byte-identical re-exports)")
+    p_calendar.set_defaults(func=cmd_calendar)
 
     p_validate = sub.add_parser("validate", help="validate the state file")
     p_validate.add_argument("--gate", action="store_true",

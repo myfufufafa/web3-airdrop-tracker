@@ -1,0 +1,38 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//myfufufafa//web3-airdrop-tracker//EN
+CALSCALE:GREGORIAN
+X-WR-CALNAME:Airdrop deadlines
+BEGIN:VEVENT
+UID:fd759467faf45ac54777aa89f4696d62@web3-airdrop-tracker
+DTSTAMP:20261218T000000Z
+DTSTART;VALUE=DATE:20261210
+DTEND;VALUE=DATE:20261211
+SUMMARY:[task] Example Testnet Alpha (fictional): Do one test swap
+DESCRIPTION:Status: active\nCategory: testnet\nChain: ExampleChain\nReward 
+ note: points (not guaranteed)
+URL:https://example.org/alpha
+CATEGORIES:TASK
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:[task] Example Testnet Alpha (fictional): Do one test swap
+TRIGGER:-P1D
+END:VALARM
+END:VEVENT
+BEGIN:VEVENT
+UID:aa4b3b8b741f9322f4a248a43b6df33c@web3-airdrop-tracker
+DTSTAMP:20261218T000000Z
+DTSTART;VALUE=DATE:20261231
+DTEND;VALUE=DATE:20270101
+SUMMARY:[deadline] Example Testnet Alpha (fictional)
+DESCRIPTION:Status: active\nCategory: testnet\nChain: ExampleChain\nReward 
+ note: points (not guaranteed)
+URL:https://example.org/alpha
+CATEGORIES:DEADLINE
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:[deadline] Example Testnet Alpha (fictional)
+TRIGGER:-P1D
+END:VALARM
+END:VEVENT
+END:VCALENDAR

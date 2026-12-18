@@ -20,6 +20,11 @@ a private key, or an API key. Your list lives in one local JSON file.
   reports added/removed airdrops, status and deadline changes, and
   tasks completed, reopened, added, or removed. History is append-only:
   a snapshot never overwrites an existing file.
+- **Calendar export** — `calendar` renders deadlines and due tasks as a
+  deterministic iCalendar (`.ics`) file you can import into any calendar
+  app: same store + same `--stamp` = byte-identical output, stable event
+  UIDs (re-import updates instead of duplicating), optional
+  `--remind-days` alarms. Notes stay out unless `--include-notes`.
 - **Secrets gate** — `validate --gate` scans free-text fields for
   seed-phrase / private-key / API-token shapes before you commit. A finding
   is a hard failure: fix the record, do not commit it.
@@ -59,6 +64,7 @@ python -m airdrop_tracker snapshot --label weekly   # freeze today's store
 python -m airdrop_tracker snapshots                # list saved snapshots
 python -m airdrop_tracker compare                  # diff the two most recent
 python -m airdrop_tracker compare --from snapshot-2026-12-09.json --to snapshot-2026-12-11-weekly.json --format json
+python -m airdrop_tracker calendar --out deadlines.ics --remind-days 1  # iCalendar export
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
 ```
 
@@ -133,6 +139,23 @@ status changes, deadline changes, tasks completed, tasks reopened,
 tasks added, tasks removed. `--format json` prints the same diff as a
 machine-readable object (fixed key order, sorted lists).
 
+### Calendar export
+
+`calendar` exports every live deadline and open due task as an all-day
+iCalendar event (RFC 5545), ready to import into Google/Apple/Outlook
+calendar. `--remind-days N` adds a display reminder N days before each
+event; `--include-done` / `--include-closed` opt finished work back in.
+
+Two properties are deliberate. **Deterministic:** events are sorted,
+UIDs are a stable hash of the event identity (never random), and
+`--stamp YYYY-MM-DD` fixes the `DTSTAMP` — so the same store renders
+byte-identical output, and re-importing an updated export updates the
+same events instead of duplicating them. **Scoped:** only name, status,
+category, chain, reward note, and the official URL leave the store;
+free-text notes and the checkpoint log are excluded unless you pass
+`--include-notes`, because an `.ics` file usually ends up in a
+third-party calendar service.
+
 ### Per-record report
 
 `report --name NAME` renders one airdrop in full — status, tasks, due
@@ -176,6 +199,14 @@ can move to next. `--format json` prints the same record as JSON;
   dated JSON file per observation and a deterministic diff. The tracker
   remembers what it looked like yesterday, so "what changed since last
   week" is a command, not a memory exercise.
+- **Render is a pure function of the record.** The calendar export
+  treats rendering as deterministic: fixed property order, sorted
+  events, hash-stable UIDs, a caller-fixed stamp — identical input,
+  identical bytes, so an export can be diffed, cached, and re-imported
+  safely. Disclosure is scoped the same way access is scoped in
+  authorized-testing tools: the export carries only the fields its
+  consumer needs, and anything sensitive (notes, log) requires an
+  explicit opt-in flag.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -200,6 +231,9 @@ can move to next. `--format json` prints the same record as JSON;
   (`export` / `export --tasks`).
 - `examples/snapshot-sample.json` — a snapshot of the sample file
   (`snapshot --label after`), showing the snapshot schema.
+- `examples/calendar-sample.ics` — the calendar export of the sample
+  file (`calendar --stamp 2026-12-18 --remind-days 1`): one due task,
+  one deadline, each with a 1-day reminder.
 - `examples/diff-sample.md` — the diff between two snapshots of the
   sample file (`compare`), showing every change class in action.
 
