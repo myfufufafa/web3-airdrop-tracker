@@ -28,8 +28,14 @@ Commands (all offline, state in one local JSON file):
                                     tasks; deterministic for a fixed stamp)
     validate [--gate]              (schema validation; --gate also runs the
                                     secrets rule pack)
+    audit    [--stale-days N] [--as-of YYYY-MM-DD] [--format text|json]
+             [--fail-on high|medium|low]
+                                    (record-hygiene detectors: passed
+                                    deadlines still live, stale records,
+                                    finished checklists never closed, ...)
 
-Exit codes: 0 ok, 1 usage/validation error, 2 gate failure (secrets found).
+Exit codes: 0 ok, 1 usage/validation error, 2 gate failure (secrets found),
+3 audit findings at or above --fail-on.
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ from .export import (
     render_csv,
     write_csv,
 )
+from .audit import DEFAULT_STALE_DAYS, SEVERITIES, audit_store, meets_fail_on, render_audit_text
 from .gate import scan_store
 from .ical import build_events, render_ical, write_ical
 from .model import (
@@ -473,6 +480,29 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    store = _load(Path(args.data))
+    try:
+        as_of = parse_date(args.as_of, "as-of") if args.as_of else _today()
+        result = audit_store(store, as_of, stale_days=args.stale_days)
+    except ValidationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.format == "json":
+        import json
+
+        print(json.dumps(result, indent=2))
+    else:
+        print(render_audit_text(result), end="")
+    if args.fail_on and meets_fail_on(result, args.fail_on):
+        print(
+            f"audit FAILED: finding(s) at or above {args.fail_on!r}",
+            file=sys.stderr,
+        )
+        return 3
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="airdrop-tracker",
@@ -564,6 +594,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument("--gate", action="store_true",
                             help="also run the secrets rule pack")
     p_validate.set_defaults(func=cmd_validate)
+
+    p_audit = sub.add_parser(
+        "audit", help="record-hygiene audit (stale/passed/inconsistent records)"
+    )
+    p_audit.add_argument("--stale-days", type=int, default=DEFAULT_STALE_DAYS,
+                         help="days without a checkpoint before a live record "
+                              "counts as stale (default: %(default)s)")
+    p_audit.add_argument("--as-of", help="YYYY-MM-DD to audit as of "
+                                         "(default: today; fix it for "
+                                         "reproducible output)")
+    p_audit.add_argument("--format", default="text", choices=["text", "json"],
+                         help="output format (default: %(default)s)")
+    p_audit.add_argument("--fail-on", choices=list(SEVERITIES),
+                         help="exit 3 when a finding is at or above this severity")
+    p_audit.set_defaults(func=cmd_audit)
 
     p_export = sub.add_parser("export", help="export the store as CSV")
     p_export.add_argument("--tasks", action="store_true",

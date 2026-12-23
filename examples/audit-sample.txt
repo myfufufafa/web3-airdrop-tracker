@@ -1,0 +1,6 @@
+audit as of 2027-01-15 (stale threshold 30d): 2 record(s), 4 finding(s) — findings
+  high 1, medium 3, low 0
+[HIGH] Example Testnet Alpha (fictional) (deadline-passed): deadline 2026-12-31 passed 15d ago but status is still 'active' — close it, claim it, or record the extension
+[MEDIUM] Example Points Quest (fictional) (stale): no checkpoint in 39d (last 2026-12-07, threshold 30d) — re-verify the program or pause/close the record
+[MEDIUM] Example Testnet Alpha (fictional) (overdue-tasks): 1 open task(s) past due (worst 36d): 'Do one test swap'
+[MEDIUM] Example Testnet Alpha (fictional) (stale): no checkpoint in 39d (last 2026-12-07, threshold 30d) — re-verify the program or pause/close the record

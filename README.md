@@ -25,6 +25,12 @@ a private key, or an API key. Your list lives in one local JSON file.
   app: same store + same `--stamp` = byte-identical output, stable event
   UIDs (re-import updates instead of duplicating), optional
   `--remind-days` alarms. Notes stay out unless `--include-notes`.
+- **Hygiene audit** — `audit` runs one detector per inconsistency
+  (deadline passed but still `active`, every task done but never
+  closed, no checkpoint in `--stale-days`, task due after the
+  deadline, duplicate URLs/titles, ...) and ranks findings
+  high/medium/low. `--fail-on SEVERITY` exits 3 for CI/cron use;
+  `--as-of` fixes the date for reproducible output.
 - **Secrets gate** — `validate --gate` scans free-text fields for
   seed-phrase / private-key / API-token shapes before you commit. A finding
   is a hard failure: fix the record, do not commit it.
@@ -66,6 +72,8 @@ python -m airdrop_tracker compare                  # diff the two most recent
 python -m airdrop_tracker compare --from snapshot-2026-12-09.json --to snapshot-2026-12-11-weekly.json --format json
 python -m airdrop_tracker calendar --out deadlines.ics --remind-days 1  # iCalendar export
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
+python -m airdrop_tracker audit                     # hygiene findings, ranked
+python -m airdrop_tracker audit --fail-on medium    # exit 3 if medium+ found
 ```
 
 State file location: `--data PATH` (default `airdrops.json` in the current
@@ -156,6 +164,27 @@ free-text notes and the checkpoint log are excluded unless you pass
 `--include-notes`, because an `.ics` file usually ends up in a
 third-party calendar service.
 
+### Hygiene audit
+
+`validate` proves the file is well-formed; it cannot prove the
+records still describe reality. `audit` checks that second thing.
+Each check is an independent detector with a fixed severity —
+`deadline-passed` (high), `overdue-tasks`, `task-due-after-deadline`,
+`all-tasks-done-live`, `stale` (no checkpoint within `--stale-days`,
+default 30), `future-activity`, `deadline-before-created` (medium),
+and low-severity gaps (`no-tasks`, `missing-url`, `missing-deadline`
+on active records, `duplicate-task-titles`, `duplicate-url`,
+`log-out-of-order`, `no-activity-dates`) — and a separate evaluator
+only counts and ranks what the detectors found. Paused/closed
+records are exempt from the live checks: a paused record is allowed
+to sit past a date.
+
+Findings are advice, not verdicts: a passed deadline may mean the
+program extended. The audit names the inconsistency and never
+mutates a record; you decide what is true. `--format json` prints
+the same result machine-readably (fixed key order, severity-sorted
+findings, counts by severity and by check).
+
 ### Per-record report
 
 `report --name NAME` renders one airdrop in full — status, tasks, due
@@ -207,6 +236,13 @@ can move to next. `--format json` prints the same record as JSON;
   authorized-testing tools: the export carries only the fields its
   consumer needs, and anything sensitive (notes, log) requires an
   explicit opt-in flag.
+- **Detectors find, the evaluator ranks.** The audit borrows the
+  probe/detector/evaluator separation of `NVIDIA/garak`
+  (Apache-2.0), rewritten from scratch at tracker scale: one small
+  detector per inconsistency, registered in one table, and an
+  evaluator that only aggregates. A detector never mutates a record
+  and never decides the exit code; the evaluator never invents a
+  finding. Adding a check is one function plus one registry row.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -234,6 +270,9 @@ can move to next. `--format json` prints the same record as JSON;
 - `examples/calendar-sample.ics` — the calendar export of the sample
   file (`calendar --stamp 2026-12-18 --remind-days 1`): one due task,
   one deadline, each with a 1-day reminder.
+- `examples/audit-sample.txt` — the hygiene audit of the sample
+  file as of 2027-01-15 (`audit --as-of 2027-01-15`): one passed
+  deadline still `active`, two stale records, one overdue task.
 - `examples/diff-sample.md` — the diff between two snapshots of the
   sample file (`compare`), showing every change class in action.
 
