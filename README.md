@@ -31,6 +31,13 @@ a private key, or an API key. Your list lives in one local JSON file.
   deadline, duplicate URLs/titles, ...) and ranks findings
   high/medium/low. `--fail-on SEVERITY` exits 3 for CI/cron use;
   `--as-of` fixes the date for reproducible output.
+- **Safe import / merge** — `import FILE` merges another store file
+  (backup, second machine, shared list) without trusting it: incoming
+  records are schema-validated and secrets-scanned in isolation, then
+  planned against your store (`--dry-run` shows the plan, writes
+  nothing). A name that exists with different content is a conflict
+  and **blocks the whole import by default** — pick `--on-conflict
+  skip|replace|newer` explicitly. Identical records are always skipped.
 - **Secrets gate** — `validate --gate` scans free-text fields for
   seed-phrase / private-key / API-token shapes before you commit. A finding
   is a hard failure: fix the record, do not commit it.
@@ -74,6 +81,8 @@ python -m airdrop_tracker calendar --out deadlines.ics --remind-days 1  # iCalen
 python -m airdrop_tracker validate --gate           # schema + secrets rule pack
 python -m airdrop_tracker audit                     # hygiene findings, ranked
 python -m airdrop_tracker audit --fail-on medium    # exit 3 if medium+ found
+python -m airdrop_tracker import other.json --dry-run          # preview a merge
+python -m airdrop_tracker import other.json --on-conflict newer # apply it
 ```
 
 State file location: `--data PATH` (default `airdrops.json` in the current
@@ -185,6 +194,29 @@ mutates a record; you decide what is true. `--format json` prints
 the same result machine-readably (fixed key order, severity-sorted
 findings, counts by severity and by check).
 
+### Safe import / merge
+
+`import FILE` merges another store file into yours — restoring a
+backup, combining two machines, or adopting a list someone shared.
+The incoming file is treated as untrusted input and handled in
+isolation first: it must pass the same allowlist schema validation
+as your own state file, and the secrets gate scans it before anything
+is planned (a secret-like finding blocks the import with exit 2).
+Planning is pure — neither store is mutated — and the plan names
+every incoming record exactly once: `added`, `identical` (skipped
+under every policy), or `conflict` (same name, different content,
+with the differing fields listed).
+
+Conflicts are decided by an explicit policy, never by arrival order.
+The default, `--on-conflict fail`, blocks the **whole** import and
+writes nothing — a half-applied merge is worse than no merge.
+`skip` keeps your record, `replace` takes the incoming one, and
+`newer` takes whichever has the later `updated` date (a tie keeps
+yours). `--dry-run` prints the plan and writes nothing;
+`--format json` prints it machine-readably. Importing your own state
+file, a missing file, or a file that fails validation is rejected
+before anything is written.
+
 ### Per-record report
 
 `report --name NAME` renders one airdrop in full — status, tasks, due
@@ -243,6 +275,15 @@ can move to next. `--format json` prints the same record as JSON;
   evaluator that only aggregates. A detector never mutates a record
   and never decides the exit code; the evaluator never invents a
   finding. Adding a check is one function plus one registry row.
+- **Untrusted input stays isolated until approved.** The import path
+  borrows the isolation shape of `NVIDIA/NOCA` (Apache-2.0), rewritten
+  from scratch at tracker scale: work from an untrusted source runs
+  apart from the thing it could damage, its actions are recorded for
+  inspection (the import plan), and a human-chosen policy — not the
+  incoming data — decides what is allowed to take effect. Credentials
+  never cross the boundary either: the secrets gate scans the
+  incoming file in isolation, so a shared list cannot smuggle a
+  seed-phrase-shaped string into your store.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -275,6 +316,9 @@ can move to next. `--format json` prints the same record as JSON;
   deadline still `active`, two stale records, one overdue task.
 - `examples/diff-sample.md` — the diff between two snapshots of the
   sample file (`compare`), showing every change class in action.
+- `examples/import-sample.txt` — merging another store file into the
+  sample file: a conflict blocks the import by default, then
+  `--on-conflict newer` applies it.
 
 ## License
 

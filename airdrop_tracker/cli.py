@@ -33,6 +33,14 @@ Commands (all offline, state in one local JSON file):
                                     (record-hygiene detectors: passed
                                     deadlines still live, stale records,
                                     finished checklists never closed, ...)
+    import   FILE [--on-conflict fail|skip|replace|newer] [--dry-run]
+             [--format text|json]
+                                    (merge another store file safely:
+                                    incoming records are validated and
+                                    secrets-scanned in isolation, planned
+                                    against the current store, and only
+                                    then applied; conflicts block by
+                                    default)
 
 Exit codes: 0 ok, 1 usage/validation error, 2 gate failure (secrets found),
 3 audit findings at or above --fail-on.
@@ -56,6 +64,7 @@ from .export import (
 )
 from .audit import DEFAULT_STALE_DAYS, SEVERITIES, audit_store, meets_fail_on, render_audit_text
 from .gate import scan_store
+from .merge import CONFLICT_POLICIES, apply_import, plan_import, render_import_text
 from .ical import build_events, render_ical, write_ical
 from .model import (
     STATUSES,
@@ -503,6 +512,62 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_import(args: argparse.Namespace) -> int:
+    import json
+
+    data_path = Path(args.data)
+    source = Path(args.file)
+    if not source.exists():
+        print(f"error: import file not found: {source}", file=sys.stderr)
+        return 1
+    if source.resolve() == data_path.resolve():
+        print("error: import file is the state file itself", file=sys.stderr)
+        return 1
+    store = _load(data_path)
+    # Isolation: the incoming file is validated and secrets-scanned on
+    # its own before it can touch the current store. A finding blocks
+    # the import entirely (exit 2, like the validate gate).
+    try:
+        incoming = load_store(source)
+    except ValidationError as exc:
+        print(f"error: import file invalid: {exc}", file=sys.stderr)
+        return 1
+    findings = scan_store(incoming)
+    if findings:
+        print(
+            f"gate FAILED: {len(findings)} secret-like finding(s) in "
+            f"{source}; nothing imported:",
+            file=sys.stderr,
+        )
+        for f in findings:
+            print(
+                f"  {f['airdrop']} / {f['field']}: {f['rule']} — {f['detail']}",
+                file=sys.stderr,
+            )
+        return 2
+    plan = plan_import(store, incoming, on_conflict=args.on_conflict)
+    if args.format == "json":
+        print(json.dumps({**plan, "dry_run": args.dry_run}, indent=2))
+    else:
+        print(render_import_text(plan, str(source), dry_run=args.dry_run), end="")
+    if plan["blocked"]:
+        return 1
+    if args.dry_run:
+        return 0
+    if not plan["added"] and plan["summary"]["replaced"] == 0:
+        print("nothing to import; state file unchanged")
+        return 0
+    merged = apply_import(store, incoming, plan)
+    _save(data_path, merged)
+    s = plan["summary"]
+    print(
+        f"imported from {source}: {s['added']} added, "
+        f"{s['replaced']} replaced, {s['kept_local']} kept local, "
+        f"{s['identical']} identical skipped"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="airdrop-tracker",
@@ -643,6 +708,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="output format (default: %(default)s)",
     )
     p_compare.set_defaults(func=cmd_compare)
+
+    p_import = sub.add_parser(
+        "import", help="merge another store file (planned, conflict-safe)"
+    )
+    p_import.add_argument("file", help="store JSON file to import from")
+    p_import.add_argument(
+        "--on-conflict", default="fail", choices=list(CONFLICT_POLICIES),
+        help="what to do when a name exists with different content "
+             "(default: fail — block the whole import, write nothing)",
+    )
+    p_import.add_argument(
+        "--dry-run", action="store_true",
+        help="print the import plan and write nothing",
+    )
+    p_import.add_argument(
+        "--format", default="text", choices=["text", "json"],
+        help="plan output format (default: %(default)s)",
+    )
+    p_import.set_defaults(func=cmd_import)
 
     return parser
 

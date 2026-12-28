@@ -1,0 +1,26 @@
+# Fictional example — importing another store file into the sample store.
+# The incoming file has one new record and one conflicting record
+# (same name, newer 'updated', status moved to claimed).
+
+$ python -m airdrop_tracker import other.json --dry-run
+import plan from other.json (on-conflict: fail, dry-run — nothing written):
+  incoming 2: 1 added, 0 identical, 1 conflict(s) (0 replaced, 0 kept local)
+  + add 'Example Bridge Quest (fictional)'
+  ! conflict 'Example Testnet Alpha (fictional)': blocked (conflict policy is fail)
+      status: 'active' -> 'claimed'
+      tasks: 3 -> 2
+      log entries: 1 -> 2
+      updated: 2026-12-07 -> 2026-12-20
+  BLOCKED: nothing was written. Re-run with --on-conflict skip|replace|newer to decide each conflict.
+(exit 1 — conflict blocks the whole import, nothing written)
+
+$ python -m airdrop_tracker import other.json --on-conflict newer
+import plan from other.json (on-conflict: newer):
+  incoming 2: 1 added, 0 identical, 1 conflict(s) (1 replaced, 0 kept local)
+  + add 'Example Bridge Quest (fictional)'
+  ~ conflict 'Example Testnet Alpha (fictional)': replace (incoming updated 2026-12-20 is newer than local 2026-12-07)
+      status: 'active' -> 'claimed'
+      tasks: 3 -> 2
+      log entries: 1 -> 2
+      updated: 2026-12-07 -> 2026-12-20
+imported from other.json: 1 added, 1 replaced, 0 kept local, 0 identical skipped
