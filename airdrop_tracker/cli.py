@@ -133,12 +133,20 @@ def cmd_add(args: argparse.Namespace) -> int:
             if args.task_due and i < len(args.task_due):
                 due = args.task_due[i]
                 parse_date(due, "task-due")
-            tasks.append(Task(title=title, due=due))
+            repeat_days = None
+            if args.task_repeat and i < len(args.task_repeat):
+                repeat_days = args.task_repeat[i]
+                if due is None:
+                    due = today  # first occurrence is due now
+            tasks.append(Task(title=title, due=due, repeat_days=repeat_days))
     except ValidationError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.task_due and len(args.task_due) > len(args.task or []):
         print("error: more --task-due values than --task values", file=sys.stderr)
+        return 1
+    if args.task_repeat and len(args.task_repeat) > len(args.task or []):
+        print("error: more --task-repeat values than --task values", file=sys.stderr)
         return 1
     item = Airdrop(
         name=args.name,
@@ -233,7 +241,10 @@ def cmd_due(args: argparse.Namespace) -> int:
             due = date.fromisoformat(task.due)
             days = (due - today).days
             when = f"overdue by {-days}d" if days < 0 else f"due in {days}d"
-            print(f"{a.name} — {task.title} ({when})")
+            repeat = (
+                f", repeats every {task.repeat_days}d" if task.recurring else ""
+            )
+            print(f"{a.name} — {task.title} ({when}{repeat})")
             found = True
     if not found:
         print(f"nothing due within {args.days} days")
@@ -262,11 +273,31 @@ def cmd_check(args: argparse.Namespace) -> int:
         if task is None:
             print(f"error: no task titled {args.task!r} in {item.name!r}", file=sys.stderr)
             return 1
-    task.done = not args.undo
-    item.updated = _today().isoformat()
+    today = _today()
+    if args.undo:
+        if not item.undo_task(task, today):
+            print(
+                f"error: task {task.title!r} has no completion to undo",
+                file=sys.stderr,
+            )
+            return 1
+        _save(path, store)
+        if task.recurring:
+            print(
+                f"{item.name}: task {task.title!r} repeat undone, due {task.due}"
+            )
+        else:
+            print(f"{item.name}: task {task.title!r} marked reopened")
+        return 0
+    next_due = item.complete_task(task, today)
     _save(path, store)
-    verb = "reopened" if args.undo else "done"
-    print(f"{item.name}: task {task.title!r} marked {verb}")
+    if next_due is not None:
+        print(
+            f"{item.name}: task {task.title!r} done, "
+            f"next due {next_due} (repeats every {task.repeat_days}d)"
+        )
+    else:
+        print(f"{item.name}: task {task.title!r} marked done")
     return 0
 
 
@@ -593,6 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--task", action="append", help="task title (repeatable)")
     p_add.add_argument("--task-due", action="append",
                        help="YYYY-MM-DD, aligned with --task order")
+    p_add.add_argument("--task-repeat", action="append", type=int,
+                       help="repeat every N days (1..365), aligned with --task order")
     p_add.set_defaults(func=cmd_add)
 
     p_list = sub.add_parser("list", help="list tracked airdrops")

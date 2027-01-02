@@ -128,6 +128,11 @@ def render_markdown(store: Store, today: date, due_within_days: int = 7) -> str:
             for task in a.tasks:
                 mark = "x" if task.done else " "
                 extra = f" (due {task.due})" if task.due else ""
+                if task.recurring:
+                    extra += f" [repeats every {task.repeat_days}d"
+                    if task.last_done:
+                        extra += f", last done {task.last_done}"
+                    extra += "]"
                 opt = " [optional]" if task.optional else ""
                 lines.append(f"  - [{mark}] {task.title}{extra}{opt}")
             if a.url:
@@ -191,6 +196,8 @@ def build_record(item: Airdrop, today: date, due_within_days: int = 7) -> dict:
                 "done": t.done,
                 "optional": t.optional,
                 "due": t.due,
+                "repeat_days": t.repeat_days,
+                "last_done": t.last_done,
             }
             for t in item.tasks
         ],
@@ -232,6 +239,11 @@ def render_record_markdown(item: Airdrop, today: date, due_within_days: int = 7)
         for t in record["tasks"]:
             mark = "x" if t["done"] else " "
             extra = f" (due {t['due']})" if t["due"] else ""
+            if t["repeat_days"]:
+                extra += f" [repeats every {t['repeat_days']}d"
+                if t["last_done"]:
+                    extra += f", last done {t['last_done']}"
+                extra += "]"
             opt = " [optional]" if t["optional"] else ""
             lines.append(f"- [{mark}] {t['title']}{extra}{opt}")
         lines.append("")

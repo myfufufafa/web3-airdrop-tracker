@@ -92,10 +92,14 @@ def check_task_due_after_deadline(
 ) -> list[dict]:
     if item.status not in OPEN or not item.deadline:
         return []
+    # Recurring tasks are exempt: their next occurrence legitimately
+    # lands past the deadline when the program is about to end — that
+    # occurrence simply never happens (the calendar export caps the
+    # recurrence at the deadline).
     bad = [
         t
         for t in item.open_tasks()
-        if t.due is not None and _d(t.due) > _d(item.deadline)
+        if not t.recurring and t.due is not None and _d(t.due) > _d(item.deadline)
     ]
     if not bad:
         return []
@@ -249,6 +253,43 @@ def check_duplicate_task_titles(
     ]
 
 
+def check_recurring_schedule(
+    item: Airdrop, today: date, stale_days: int
+) -> list[dict]:
+    """A recurring task whose next occurrence is not after its last run.
+
+    Completing a recurring task schedules due = last_done + repeat_days,
+    so due <= last_done (or a last_done in the future) means the dates
+    were edited into an impossible schedule.
+    """
+    findings = []
+    for task in item.tasks:
+        if not task.recurring or task.last_done is None:
+            continue
+        if _d(task.last_done) > today:
+            findings.append(
+                _finding(
+                    item,
+                    "recurring-schedule",
+                    "medium",
+                    f"recurring task {task.title!r} last_done "
+                    f"{task.last_done} is in the future",
+                )
+            )
+        elif task.due is not None and _d(task.due) <= _d(task.last_done):
+            findings.append(
+                _finding(
+                    item,
+                    "recurring-schedule",
+                    "medium",
+                    f"recurring task {task.title!r} next due {task.due} "
+                    f"is not after last_done {task.last_done} — the "
+                    f"schedule is impossible",
+                )
+            )
+    return findings
+
+
 def check_log_out_of_order(item: Airdrop, today: date, stale_days: int) -> list[dict]:
     dates = [e.date for e in item.log]
     if dates != sorted(dates):
@@ -277,6 +318,7 @@ DETECTORS = (
     ("missing-deadline", check_missing_deadline),
     ("deadline-before-created", check_deadline_before_created),
     ("duplicate-task-titles", check_duplicate_task_titles),
+    ("recurring-schedule", check_recurring_schedule),
     ("log-out-of-order", check_log_out_of_order),
 )
 

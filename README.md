@@ -31,6 +31,13 @@ a private key, or an API key. Your list lives in one local JSON file.
   deadline, duplicate URLs/titles, ...) and ranks findings
   high/medium/low. `--fail-on SEVERITY` exits 3 for CI/cron use;
   `--as-of` fixes the date for reproducible output.
+- **Recurring tasks** — `--task-repeat N` makes a task repeat every N
+  days (daily faucet, weekly swap). Completing it records `last_done`
+  and schedules the next occurrence N days after completion — a long
+  gap yields one next run, never a catch-up pile. `check --undo`
+  reverses the most recent run. Recurring tasks are excluded from
+  progress (they are never finished) and export to the calendar as an
+  `RRULE` capped at the program deadline.
 - **Safe import / merge** — `import FILE` merges another store file
   (backup, second machine, shared list) without trusting it: incoming
   records are schema-validated and secrets-scanned in isolation, then
@@ -67,6 +74,7 @@ python -m airdrop_tracker list --overdue            # only overdue, most overdue
 python -m airdrop_tracker due --days 7              # overdue + due within 7 days
 python -m airdrop_tracker check --name "Example Testnet" --task "Do one test swap"
 python -m airdrop_tracker check --name "Example Testnet" --task-index 0 --undo
+python -m airdrop_tracker add --name "Daily Faucet" --task "Claim faucet" --task-repeat 1  # repeats daily
 python -m airdrop_tracker log --name "Example Testnet" --text "Faucet worked."
 python -m airdrop_tracker status --name "Example Testnet" --to active   # validated transition (see below)
 python -m airdrop_tracker report --out output       # report-YYYY-MM-DD.md + .json
@@ -130,7 +138,8 @@ task with `--tasks`. Columns are fixed and canonical (the same shape
 every time, like a unified adapter's canonical record — `ccxt/ccxt`,
 MIT): airdrop rows carry `name, chain, category, status, url, deadline,
 reward, tasks_done, tasks_total, progress_pct, overdue, created, updated`;
-task rows carry `airdrop, task, done, optional, due, overdue`.
+task rows carry `airdrop, task, done, optional, due, overdue,
+repeat_days, last_done`.
 
 Cells that start with `=`, `+`, `-`, `@`, `|`, or `%` (even after
 leading whitespace) are prefixed with a single quote, so a free-text
@@ -182,7 +191,8 @@ Each check is an independent detector with a fixed severity —
 `all-tasks-done-live`, `stale` (no checkpoint within `--stale-days`,
 default 30), `future-activity`, `deadline-before-created` (medium),
 and low-severity gaps (`no-tasks`, `missing-url`, `missing-deadline`
-on active records, `duplicate-task-titles`, `duplicate-url`,
+on active records, `duplicate-task-titles`, `duplicate-url`, `recurring-schedule`
+(next occurrence not after the last completed run),
 `log-out-of-order`, `no-activity-dates`) — and a separate evaluator
 only counts and ranks what the detectors found. Paused/closed
 records are exempt from the live checks: a paused record is allowed
@@ -193,6 +203,26 @@ program extended. The audit names the inconsistency and never
 mutates a record; you decide what is true. `--format json` prints
 the same result machine-readably (fixed key order, severity-sorted
 findings, counts by severity and by check).
+
+### Recurring tasks
+
+Many programs are not checklists but schedules: claim the faucet daily,
+swap weekly, check in every few days. `--task-repeat N` (1–365, aligned
+with `--task` order like `--task-due`) marks a task recurring. Checking
+it off does not close it — `last_done` is recorded, the next occurrence
+is due N days after the *completion* date, and a checkpoint log entry
+records the run. Scheduling from completion is deliberate: miss a week
+and you owe one run, not seven. `check --undo` reverses only the most
+recent run (restoring its due date); undoing with no run recorded is an
+error, not a silent no-op.
+
+Invariants are enforced at load: a recurring task cannot be `done`,
+`last_done` requires `repeat_days`, and the audit flags an impossible
+schedule (next due not after `last_done`). Progress counts one-shot
+tasks only, so a daily faucet cannot cap a finished checklist below
+100%. In the calendar export a recurring task becomes one event with
+`RRULE:FREQ=DAILY;INTERVAL=N`, capped `UNTIL` the program deadline when
+one is recorded.
 
 ### Safe import / merge
 
@@ -284,6 +314,14 @@ can move to next. `--format json` prints the same record as JSON;
   never cross the boundary either: the secrets gate scans the
   incoming file in isolation, so a shared list cannot smuggle a
   seed-phrase-shaped string into your store.
+- **Durable schedule, not a pile of missed runs.** Recurring tasks
+  borrow the durable-workflow shape of `hatchet-dev/hatchet` (MIT),
+  rewritten at tracker scale: the schedule state (`last_done`, next
+  due) lives in the record itself, each run is checkpointed in the log,
+  and the next run is scheduled from completion — the same reason a
+  durable workflow resumes from stored state instead of replaying every
+  missed tick. No server, no queue: one JSON file is the durability
+  layer.
 - **No secrets, ever.** The state file must never contain a seed phrase,
   private key, or API token. Run `validate --gate` before every commit, and
   keep `airdrops.json` out of any shared repo if it contains personal notes.
@@ -316,6 +354,8 @@ can move to next. `--format json` prints the same record as JSON;
   deadline still `active`, two stale records, one overdue task.
 - `examples/diff-sample.md` — the diff between two snapshots of the
   sample file (`compare`), showing every change class in action.
+- `examples/recurring-sample.txt` — a fictional daily-faucet record:
+  completing a recurring task schedules the next run.
 - `examples/import-sample.txt` — merging another store file into the
   sample file: a conflict blocks the import by default, then
   `--on-conflict newer` applies it.

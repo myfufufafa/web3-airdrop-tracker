@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -58,7 +58,7 @@ AIRDROP_KEYS = frozenset(
         "updated",
     }
 )
-TASK_KEYS = frozenset({"title", "done", "optional", "due"})
+TASK_KEYS = frozenset({"title", "done", "optional", "due", "repeat_days", "last_done"})
 LOG_KEYS = frozenset({"date", "text"})
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -102,11 +102,28 @@ class Task:
     done: bool = False
     optional: bool = False
     due: str | None = None  # YYYY-MM-DD or None
+    # Recurring task (daily faucet, weekly swap): completing it does not
+    # close it — it records ``last_done`` and schedules the next
+    # occurrence ``repeat_days`` after the completion date. Scheduling
+    # from completion (not from the missed due date) means a long gap
+    # never produces a catch-up pile of overdue occurrences: one
+    # completion, one next run. A recurring task is therefore never
+    # ``done``; that combination is a contradiction and rejected.
+    repeat_days: int | None = None
+    last_done: str | None = None  # YYYY-MM-DD of last completion
+
+    @property
+    def recurring(self) -> bool:
+        return self.repeat_days is not None
 
     def to_dict(self) -> dict:
         out = {"title": self.title, "done": self.done, "optional": self.optional}
         if self.due is not None:
             out["due"] = self.due
+        if self.repeat_days is not None:
+            out["repeat_days"] = self.repeat_days
+        if self.last_done is not None:
+            out["last_done"] = self.last_done
         return out
 
     @classmethod
@@ -126,7 +143,38 @@ class Task:
         due = raw.get("due")
         if due is not None:
             parse_date(due, f"{where}.due")
-        return cls(title=title.strip(), done=done, optional=optional, due=due)
+        repeat_days = raw.get("repeat_days")
+        if repeat_days is not None:
+            if (
+                isinstance(repeat_days, bool)
+                or not isinstance(repeat_days, int)
+                or not 1 <= repeat_days <= 365
+            ):
+                raise ValidationError(
+                    f"{where}: 'repeat_days' must be an integer 1..365, "
+                    f"got {repeat_days!r}"
+                )
+            if done:
+                raise ValidationError(
+                    f"{where}: a recurring task (repeat_days set) cannot be "
+                    f"'done' — completing it schedules the next occurrence"
+                )
+        last_done = raw.get("last_done")
+        if last_done is not None:
+            parse_date(last_done, f"{where}.last_done")
+            if repeat_days is None:
+                raise ValidationError(
+                    f"{where}: 'last_done' only applies to a recurring "
+                    f"task (set 'repeat_days')"
+                )
+        return cls(
+            title=title.strip(),
+            done=done,
+            optional=optional,
+            due=due,
+            repeat_days=repeat_days,
+            last_done=last_done,
+        )
 
 
 @dataclass
@@ -250,9 +298,65 @@ class Airdrop:
 
     # -- derived state -------------------------------------------------
     def progress(self) -> tuple[int, int]:
-        """(done tasks, total tasks). Optional tasks count the same as required."""
-        done = sum(1 for t in self.tasks if t.done)
-        return done, len(self.tasks)
+        """(done, total) over one-shot tasks only.
+
+        Optional tasks count the same as required. Recurring tasks are
+        excluded from both numbers: they are never finished, so counting
+        them would cap progress below 100% forever and hide whether the
+        one-shot checklist is actually complete.
+        """
+        one_shot = [t for t in self.tasks if not t.recurring]
+        done = sum(1 for t in one_shot if t.done)
+        return done, len(one_shot)
+
+    def complete_task(self, task: Task, today: date) -> str | None:
+        """Mark ``task`` done; return the next due date if it recurs.
+
+        One-shot: ``done`` becomes True, returns None. Recurring:
+        ``last_done`` is today, ``due`` moves to today + repeat_days
+        (from completion, so missed occurrences never pile up), the
+        task stays open, and a checkpoint log entry records the run.
+        """
+        self.updated = today.isoformat()
+        if not task.recurring:
+            task.done = True
+            return None
+        task.last_done = today.isoformat()
+        task.due = (today + timedelta(days=task.repeat_days)).isoformat()
+        self.log.append(
+            LogEntry(
+                date=today.isoformat(),
+                text=f"task repeated: {task.title!r} done, next due {task.due}",
+            )
+        )
+        return task.due
+
+    def undo_task(self, task: Task, today: date) -> bool:
+        """Reverse the last completion. False when there is none to undo.
+
+        One-shot: reopens a done task. Recurring: restores the
+        occurrence that was completed (due = last_done, last_done
+        cleared) and logs the reversal — only the most recent run can
+        be undone, earlier runs are history.
+        """
+        if task.recurring:
+            if task.last_done is None:
+                return False
+            task.due = task.last_done
+            task.last_done = None
+            self.updated = today.isoformat()
+            self.log.append(
+                LogEntry(
+                    date=today.isoformat(),
+                    text=f"task repeat undone: {task.title!r}, due {task.due}",
+                )
+            )
+            return True
+        if not task.done:
+            return False
+        task.done = False
+        self.updated = today.isoformat()
+        return True
 
     def progress_pct(self) -> int:
         done, total = self.progress()

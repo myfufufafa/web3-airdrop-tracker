@@ -1,0 +1,21 @@
+Recurring tasks — fictional example (all names/dates invented for docs).
+Captured 2027-01-02 from a throwaway state file.
+
+$ python -m airdrop_tracker add --name "Fictional Daily Faucet" \
+    --deadline 2027-02-01 \
+    --task "Claim faucet" --task-repeat 1 \
+    --task "Weekly swap" --task-repeat 7 \
+    --task "Setup wallet"
+added 'Fictional Daily Faucet' (testnet, 3 tasks)
+
+$ python -m airdrop_tracker check --name "Fictional Daily Faucet" --task "Claim faucet"
+Fictional Daily Faucet: task 'Claim faucet' done, next due 2027-01-03 (repeats every 1d)
+
+$ python -m airdrop_tracker due --days 7
+Fictional Daily Faucet — Claim faucet (due in 1d, repeats every 1d)
+Fictional Daily Faucet — Weekly swap (due in 0d, repeats every 7d)
+
+Completing a recurring task never closes it: it records last_done and
+schedules the next occurrence repeat_days after the completion date, so
+a long gap produces one next run — never a pile of missed occurrences.
+`check --undo` reverses only the most recent run.

@@ -54,6 +54,8 @@ class CalendarEvent:
     summary: str
     description: str
     url: str = ""
+    repeat_days: int | None = None  # recurring task: RRULE interval
+    repeat_until: date | None = None  # program deadline caps the rule
 
     @property
     def uid(self) -> str:
@@ -113,6 +115,12 @@ def build_events(
                     summary=f"[task] {item.name}: {task.title}",
                     description=description,
                     url=item.url,
+                    repeat_days=task.repeat_days,
+                    repeat_until=(
+                        parse_date(item.deadline, "deadline")
+                        if task.recurring and item.deadline
+                        else None
+                    ),
                 )
             )
     # Deadlines before tasks on the same day; then name, then title.
@@ -213,6 +221,11 @@ def render_ical(
             f"SUMMARY:{escape_text(event.summary)}",
             f"DESCRIPTION:{escape_text(event.description)}",
         ]
+        if event.repeat_days is not None:
+            rrule = f"RRULE:FREQ=DAILY;INTERVAL={event.repeat_days}"
+            if event.repeat_until is not None:
+                rrule += f";UNTIL={event.repeat_until.strftime('%Y%m%d')}"
+            lines.append(rrule)
         if event.url:
             lines.append(f"URL:{event.url}")
         lines.append(f"CATEGORIES:{event.kind.upper()}")

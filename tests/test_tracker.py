@@ -3,7 +3,7 @@
 import json
 import sys
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -623,7 +623,8 @@ class TestOverdueListCLI(unittest.TestCase):
     def test_list_overdue_only_overdue(self):
         self.run_cli("add", "--name", "Late One", "--deadline", "2026-12-01",
                      "--task", "T1", "--task-due", "2026-12-02")
-        self.run_cli("add", "--name", "Fine One", "--deadline", "2026-12-31")
+        future = (date.today() + timedelta(days=30)).isoformat()
+        self.run_cli("add", "--name", "Fine One", "--deadline", future)
         self.run_cli("add", "--name", "Task Late", "--task", "T2",
                      "--task-due", "2026-12-03")
         code, out = self._capture("list", "--overdue")
@@ -637,7 +638,8 @@ class TestOverdueListCLI(unittest.TestCase):
         self.assertLess(out.index("Late One"), out.index("Task Late"))
 
     def test_list_overdue_empty(self):
-        self.run_cli("add", "--name", "Fine", "--deadline", "2026-12-31")
+        future = (date.today() + timedelta(days=30)).isoformat()
+        self.run_cli("add", "--name", "Fine", "--deadline", future)
         code, out = self._capture("list", "--overdue")
         self.assertEqual(code, 0)
         self.assertIn("nothing overdue", out)

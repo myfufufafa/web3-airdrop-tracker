@@ -46,6 +46,8 @@ TASK_COLUMNS = (
     "optional",
     "due",
     "overdue",
+    "repeat_days",
+    "last_done",
 )
 
 # First characters that make a spreadsheet treat a cell as a formula.
@@ -105,6 +107,8 @@ def build_task_rows(store: Store, today: date) -> list[dict]:
                     "optional": "yes" if task.optional else "no",
                     "due": task.due or "",
                     "overdue": "yes" if overdue else "no",
+                    "repeat_days": task.repeat_days or "",
+                    "last_done": task.last_done or "",
                 }
             )
     return rows
